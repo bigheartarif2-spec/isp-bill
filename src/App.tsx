@@ -39,6 +39,7 @@ import {
   bootstrapSignedInUser,
   computeCustomerCounts,
   deleteCustomerRecord,
+  deleteCustomersBulkBySuperAdmin,
   exportWorkspaceBackup,
   fetchSuperAdminWorkspaces,
   fetchWorkspaceSnapshot,
@@ -138,6 +139,10 @@ export default function App() {
   const [savingRowId, setSavingRowId] = useState<string | null>(null);
   const [savingAllEdits, setSavingAllEdits] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [selectedCustomerIds, setSelectedCustomerIds] = useState<Set<string>>(() => new Set());
+  const [bulkDeleteModalOpen, setBulkDeleteModalOpen] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkDeleteProgress, setBulkDeleteProgress] = useState<{ done: number; total: number } | null>(null);
   const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
   const [toast, setToast] = useState<{ message: string; isError: boolean } | null>(null);
 
@@ -253,6 +258,31 @@ export default function App() {
   }, [user, loadWorkspaceData]);
 
   useEffect(() => {
+    setSelectedCustomerIds(new Set());
+    setBulkDeleteModalOpen(false);
+  }, [user?.workspaceId, user?.role]);
+
+  useEffect(() => {
+    if (allCustomers.length === 0) {
+      setSelectedCustomerIds(new Set());
+      return;
+    }
+    const validIds = new Set(allCustomers.map((c) => c.id));
+    setSelectedCustomerIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [allCustomers]);
+
+  useEffect(() => {
     if (!user || user.role !== 'super_admin') {
       setPendingApprovalCount(0);
       return;
@@ -324,6 +354,70 @@ export default function App() {
     () => payments.reduce((sum, p) => sum + p.amount, 0),
     [payments]
   );
+
+  const isSuperAdmin = user?.role === 'super_admin';
+
+  const allVisibleSelected =
+    isSuperAdmin && customers.length > 0 && customers.every((c) => selectedCustomerIds.has(c.id));
+
+  function toggleSelectAllVisible() {
+    if (!isSuperAdmin || customers.length === 0) return;
+    setSelectedCustomerIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        for (const c of customers) {
+          next.delete(c.id);
+        }
+      } else {
+        for (const c of customers) {
+          next.add(c.id);
+        }
+      }
+      return next;
+    });
+  }
+
+  function toggleSelectCustomer(id: string) {
+    if (!isSuperAdmin) return;
+    setSelectedCustomerIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }
+
+  function handleSelectAllWorkspaceCustomers() {
+    if (!isSuperAdmin || allCustomers.length === 0) return;
+    setSelectedCustomerIds(new Set(allCustomers.map((c) => c.id)));
+  }
+
+  async function handleConfirmBulkDeleteCustomers() {
+    if (!user || user.role !== 'super_admin' || selectedCustomerIds.size === 0) return;
+    const targetIds = Array.from(selectedCustomerIds);
+    setBulkDeleting(true);
+    setBulkDeleteProgress({ done: 0, total: targetIds.length });
+    try {
+      const message = await deleteCustomersBulkBySuperAdmin({
+        workspaceId: user.workspaceId,
+        customerIds: targetIds,
+        totalWorkspaceCustomers: allCustomers.length,
+        onProgress: (done, total) => setBulkDeleteProgress({ done, total }),
+      });
+      setSelectedCustomerIds(new Set());
+      setBulkDeleteModalOpen(false);
+      notify(message);
+      await loadWorkspaceData();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'গ্রাহকদের মুছে ফেলা যায়নি।', true);
+    } finally {
+      setBulkDeleting(false);
+      setBulkDeleteProgress(null);
+    }
+  }
 
   async function handleDeleteCustomer(id: string) {
     if (!user) return;
@@ -1082,6 +1176,31 @@ export default function App() {
                       )
                     )}
 
+                    {isSuperAdmin && allCustomers.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (selectedCustomerIds.size === allCustomers.length) {
+                            setSelectedCustomerIds(new Set());
+                          } else {
+                            handleSelectAllWorkspaceCustomers();
+                          }
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border cursor-pointer whitespace-nowrap ${
+                          selectedCustomerIds.size === allCustomers.length
+                            ? 'text-red-800 bg-red-50 border-red-200 hover:bg-red-100'
+                            : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        <Check className="w-4 h-4" />
+                        <span>
+                          {selectedCustomerIds.size === allCustomers.length
+                            ? `সিলেকশন বাতিল (${allCustomers.length})`
+                            : `অল সিলেক্ট (${allCustomers.length})`}
+                        </span>
+                      </button>
+                    )}
+
                     {(hasPerm('collect_bill') || hasPerm('view_reports')) && (
                       <button
                         type="button"
@@ -1096,11 +1215,62 @@ export default function App() {
                   </div>
                 </div>
 
+                {isSuperAdmin && selectedCustomerIds.size > 0 && (
+                  <div className="bg-red-50 border border-red-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-red-900">
+                      <span className="font-bold">
+                        {selectedCustomerIds.size} জন গ্রাহক নির্বাচিত হয়েছে
+                      </span>
+                      <span className="text-red-700">
+                        (মোট {allCustomers.length} জনের মধ্যে)
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {selectedCustomerIds.size < allCustomers.length && (
+                        <button
+                          type="button"
+                          onClick={handleSelectAllWorkspaceCustomers}
+                          className="px-3 py-1.5 text-xs font-semibold text-red-800 bg-white border border-red-200 hover:bg-red-100 rounded-lg cursor-pointer whitespace-nowrap"
+                        >
+                          সব {allCustomers.length} জন সিলেক্ট করুন
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCustomerIds(new Set())}
+                        className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer whitespace-nowrap"
+                      >
+                        সিলেকশন বাতিল
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBulkDeleteModalOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer whitespace-nowrap"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>নির্বাচিতগুলো ডিলেট করুন ({selectedCustomerIds.size})</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse text-sm">
                       <thead>
                         <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                          {isSuperAdmin && (
+                            <th className="py-3 px-3 w-10 text-center">
+                              <input
+                                type="checkbox"
+                                checked={allVisibleSelected}
+                                onChange={toggleSelectAllVisible}
+                                disabled={customers.length === 0}
+                                aria-label="সব গ্রাহক সিলেক্ট করুন"
+                                className="w-4 h-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600 cursor-pointer"
+                              />
+                            </th>
+                          )}
                           <th className="py-3 px-4 font-semibold">আইডি / PPPoE</th>
                           <th className="py-3 px-4 font-semibold">গ্রাহকের নাম ও মোবাইল</th>
                           <th className="py-3 px-4 font-semibold">এলাকা</th>
@@ -1114,13 +1284,13 @@ export default function App() {
                       <tbody className="divide-y divide-slate-200">
                         {loadingData && customers.length === 0 ? (
                           <tr>
-                            <td colSpan={8} className="py-10 text-center text-slate-500">
+                            <td colSpan={isSuperAdmin ? 9 : 8} className="py-10 text-center text-slate-500">
                               গ্রাহক তালিকা লোড হচ্ছে...
                             </td>
                           </tr>
                         ) : customers.length === 0 ? (
                           <tr>
-                            <td colSpan={8} className="py-10 text-center text-slate-500 space-y-3">
+                            <td colSpan={isSuperAdmin ? 9 : 8} className="py-10 text-center text-slate-500 space-y-3">
                               <div>
                                 কোনো গ্রাহক পাওয়া যায়নি। নতুন গ্রাহক যুক্ত করতে উপরের "নতুন গ্রাহক" বাটনে ক্লিক করুন।
                               </div>
@@ -1165,6 +1335,17 @@ export default function App() {
                                   key={c.id}
                                   className={rowDirty ? 'bg-amber-50/50' : 'hover:bg-slate-50 transition-colors'}
                                 >
+                                  {isSuperAdmin && (
+                                    <td className="py-2 px-3 text-center align-top">
+                                      <input
+                                        type="checkbox"
+                                        checked={selectedCustomerIds.has(c.id)}
+                                        onChange={() => toggleSelectCustomer(c.id)}
+                                        aria-label={`${c.full_name} সিলেক্ট করুন`}
+                                        className="w-4 h-4 mt-1 rounded border-slate-300 text-blue-700 focus:ring-blue-600 cursor-pointer"
+                                      />
+                                    </td>
+                                  )}
                                   <td className="py-2 px-3 font-mono text-xs align-top">
                                     <div className="font-semibold text-slate-900">{c.customer_code}</div>
                                     <div className="text-blue-700">{c.pppoe_username}</div>
@@ -1298,7 +1479,25 @@ export default function App() {
                             }
 
                             return (
-                              <tr key={c.id} className="hover:bg-slate-50 transition-colors">
+                              <tr
+                                key={c.id}
+                                className={`transition-colors ${
+                                  isSuperAdmin && selectedCustomerIds.has(c.id)
+                                    ? 'bg-red-50/50 hover:bg-red-50'
+                                    : 'hover:bg-slate-50'
+                                }`}
+                              >
+                                {isSuperAdmin && (
+                                  <td className="py-2.5 px-3 text-center">
+                                    <input
+                                      type="checkbox"
+                                      checked={selectedCustomerIds.has(c.id)}
+                                      onChange={() => toggleSelectCustomer(c.id)}
+                                      aria-label={`${c.full_name} সিলেক্ট করুন`}
+                                      className="w-4 h-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600 cursor-pointer"
+                                    />
+                                  </td>
+                                )}
                                 <td className="py-2.5 px-4 font-mono text-xs">
                                   <div className="font-semibold text-slate-900">{c.customer_code}</div>
                                   <div className="text-blue-700">{c.pppoe_username}</div>
@@ -1656,6 +1855,71 @@ export default function App() {
             }}
             onNotify={notify}
           />
+        )}
+
+        {/* Super Admin Bulk Delete Customers Confirmation Modal */}
+        {bulkDeleteModalOpen && isSuperAdmin && (
+          <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 no-print">
+            <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-lg bg-red-50 border border-red-200 flex items-center justify-center text-red-700 shrink-0">
+                  <Trash2 className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <h3 className="text-base font-bold text-slate-900">
+                    নির্বাচিত গ্রাহকদের স্থায়ীভাবে মুছুন
+                  </h3>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    আপনি <strong className="text-slate-900">{company.company_name || user.workspaceName}</strong> ওয়ার্কস্পেস থেকে নির্বাচিত{' '}
+                    <strong className="text-red-700">{selectedCustomerIds.size} জন</strong> গ্রাহককে Firebase থেকে স্থায়ীভাবে মুছে ফেলতে যাচ্ছেন। এই কাজটি আর ফিরিয়ে আনা যাবে না।
+                  </p>
+                </div>
+              </div>
+
+              {bulkDeleting && bulkDeleteProgress && (
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs text-slate-700">
+                    <span>গ্রাহক মুছে ফেলা হচ্ছে...</span>
+                    <span className="font-mono tabular-nums">
+                      {bulkDeleteProgress.done} / {bulkDeleteProgress.total}
+                    </span>
+                  </div>
+                  <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-red-600 transition-all duration-200"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.round((bulkDeleteProgress.done / Math.max(1, bulkDeleteProgress.total)) * 100)
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  disabled={bulkDeleting}
+                  onClick={() => setBulkDeleteModalOpen(false)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-60 rounded-lg cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkDeleting}
+                  onClick={() => void handleConfirmBulkDeleteCustomers()}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-60 rounded-lg cursor-pointer"
+                >
+                  {bulkDeleting
+                    ? 'মুছে ফেলা হচ্ছে...'
+                    : `হ্যাঁ, ${selectedCustomerIds.size} জন মুছুন`}
+                </button>
+              </div>
+            </div>
+          </div>
         )}
       </div>
 

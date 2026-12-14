@@ -611,6 +611,39 @@ service cloud.firestore {
           && memberId != workspaceDoc(workspaceId).ownerUid;
       }
 
+      match /invites/{inviteId} {
+        allow get: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(inviteId)
+          && (isSuperAdmin() || isWorkspaceOwner(workspaceId));
+        allow list: if isVerifiedUser()
+          && (isSuperAdmin() || isWorkspaceOwner(workspaceId));
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(inviteId)
+          && isValidStaffInvite(incoming())
+          && (isSuperAdmin() || isWorkspaceOwner(workspaceId))
+          && incoming().workspaceId == workspaceId
+          && incoming().acceptedUid == ''
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(inviteId)
+          && isValidStaffInvite(incoming())
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().email == existing().email
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (isSuperAdmin() || isWorkspaceOwner(workspaceId))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'approvalStatus', 'permissions', 'fullName', 'workspaceName', 'updatedAt']);
+        allow delete: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(inviteId)
+          && (isSuperAdmin() || isWorkspaceOwner(workspaceId));
+      }
+
       match /packages/{packageId} {
         allow get: if isVerifiedUser()
           && isValidId(workspaceId)

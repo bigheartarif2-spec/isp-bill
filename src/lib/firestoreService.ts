@@ -1054,6 +1054,62 @@ export async function deleteCustomerRecord(workspaceId: string, customerId: stri
   }
 }
 
+export async function deleteCustomersBulkBySuperAdmin(params: {
+  workspaceId: string;
+  customerIds: string[];
+  totalWorkspaceCustomers?: number;
+  onProgress?: (deletedCount: number, totalCount: number) => void;
+}): Promise<string> {
+  const currentEmail = (auth.currentUser?.email || '').trim().toLowerCase();
+  if (!auth.currentUser?.emailVerified || currentEmail !== SUPER_ADMIN_EMAIL) {
+    throw new Error('শুধুমাত্র সুপার অ্যাডমিন একসাথে একাধিক গ্রাহক মুছতে পারবেন।');
+  }
+
+  const uniqueIds = Array.from(
+    new Set(params.customerIds.map((id) => id.trim()).filter(Boolean))
+  );
+  if (uniqueIds.length === 0) {
+    throw new Error('মুছে ফেলার জন্য অন্তত একজন গ্রাহক নির্বাচন করুন।');
+  }
+
+  const { workspaceId, totalWorkspaceCustomers, onProgress } = params;
+  const basePath = `workspaces/${workspaceId}/customers`;
+
+  try {
+    const CHUNK_SIZE = 350;
+    let deletedCount = 0;
+
+    for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+      const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const customerId of chunk) {
+        batch.delete(doc(db, 'workspaces', workspaceId, 'customers', customerId));
+      }
+      await batch.commit();
+      deletedCount += chunk.length;
+      onProgress?.(deletedCount, uniqueIds.length);
+    }
+
+    const wsRef = doc(db, 'workspaces', workspaceId);
+    const wsSnap = await getDoc(wsRef);
+    const prevCount = wsSnap.exists() ? Number(wsSnap.data().customerCount ?? 0) : 0;
+    const isFullClear =
+      typeof totalWorkspaceCustomers === 'number' &&
+      totalWorkspaceCustomers > 0 &&
+      uniqueIds.length >= totalWorkspaceCustomers;
+    const nextCount = isFullClear ? 0 : Math.max(0, prevCount - uniqueIds.length);
+
+    await updateDoc(wsRef, {
+      customerCount: nextCount,
+      updatedAt: serverTimestamp(),
+    });
+
+    return `${uniqueIds.length} জন গ্রাহক সফলভাবে তালিকা থেকে মুছে ফেলা হয়েছে।`;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, basePath);
+  }
+}
+
 export async function collectBillRecord(
   workspaceId: string,
   customer: Customer,
@@ -1226,64 +1282,104 @@ export async function deleteWorkspacePackage(workspaceId: string, pkgId: string)
 
 // TEAM & GRANULAR STAFF RBAC (Google Email Invites + Members)
 export async function fetchWorkspaceTeam(workspaceId: string): Promise<WorkspaceUser[]> {
+  const currentUid = auth.currentUser?.uid || '';
+  const currentEmail = (auth.currentUser?.email || '').trim().toLowerCase();
+  const isSuper = currentEmail === SUPER_ADMIN_EMAIL && Boolean(auth.currentUser?.emailVerified);
+
+  let membersSnap;
   try {
-    const [membersSnap, invitesSnap] = await Promise.all([
-      getDocs(query(collection(db, 'workspaces', workspaceId, 'members'), limit(100))),
-      getDocs(query(collection(db, 'staffInvites'), where('workspaceId', '==', workspaceId), limit(100))),
-    ]);
-
-    const result: WorkspaceUser[] = [];
-    const acceptedInviteIds = new Set<string>();
-
-    for (const d of membersSnap.docs) {
-      const m = d.data();
-      const inviteId = String(m.inviteId || '');
-      if (inviteId) acceptedInviteIds.add(inviteId);
-      const email = String(m.email || '');
-      result.push({
-        id: d.id,
-        username: email.split('@')[0] || d.id.slice(0, 8),
-        full_name: String(m.fullName || email),
-        email,
-        role: email.toLowerCase() === SUPER_ADMIN_EMAIL ? 'super_admin' : m.role === 'owner' ? 'owner' : 'staff',
-        approval_status: m.approvalStatus === 'suspended' ? 'suspended' : 'approved',
-        permissions:
-          m.role === 'owner'
-            ? { ...ALL_TRUE_PERMISSIONS }
-            : toUiPermissions(m.permissions as Partial<FirestorePermissions>),
-        has_google: 1,
-        created_at: timestampToIso(m.createdAt),
-        inviteId: inviteId || undefined,
-        isPendingInvite: false,
-      });
-    }
-
-    for (const d of invitesSnap.docs) {
-      const inv = d.data();
-      if (inv.acceptedUid || acceptedInviteIds.has(d.id)) continue;
-      const email = String(inv.email || '');
-      result.push({
-        id: `inv_${d.id}`,
-        username: email.split('@')[0] || 'invited',
-        full_name: String(inv.fullName || email),
-        email,
-        role: inv.role === 'owner' ? 'owner' : 'staff',
-        approval_status: inv.approvalStatus === 'suspended' ? 'suspended' : 'approved',
-        permissions:
-          inv.role === 'owner'
-            ? { ...ALL_TRUE_PERMISSIONS }
-            : toUiPermissions(inv.permissions as Partial<FirestorePermissions>),
-        has_google: 1,
-        created_at: timestampToIso(inv.createdAt),
-        inviteId: d.id,
-        isPendingInvite: true,
-      });
-    }
-
-    return result.sort((a, b) => a.created_at.localeCompare(b.created_at));
+    membersSnap = await getDocs(query(collection(db, 'workspaces', workspaceId, 'members'), limit(100)));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, `workspaces/${workspaceId}/members`);
   }
+
+  let wsInvitesSnap;
+  try {
+    wsInvitesSnap = await getDocs(query(collection(db, 'workspaces', workspaceId, 'invites'), limit(100)));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `workspaces/${workspaceId}/invites`);
+  }
+
+  let legacyInvitesDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
+  try {
+    const wsSnap = await getDoc(doc(db, 'workspaces', workspaceId));
+    const wsOwnerUid = wsSnap.exists() ? String(wsSnap.data().ownerUid || '') : '';
+    if (isSuper) {
+      const legacySnap = await getDocs(
+        query(collection(db, 'staffInvites'), where('workspaceId', '==', workspaceId), limit(100))
+      );
+      legacyInvitesDocs = legacySnap.docs;
+    } else if (currentUid && wsOwnerUid === currentUid) {
+      const legacySnap = await getDocs(
+        query(
+          collection(db, 'staffInvites'),
+          where('workspaceId', '==', workspaceId),
+          where('ownerUid', '==', currentUid),
+          limit(100)
+        )
+      );
+      legacyInvitesDocs = legacySnap.docs;
+    }
+  } catch {
+    // Legacy top-level invites fallback is optional when workspace-scoped invites exist
+  }
+
+  const result: WorkspaceUser[] = [];
+  const acceptedInviteIds = new Set<string>();
+
+  for (const d of membersSnap.docs) {
+    const m = d.data();
+    const inviteId = String(m.inviteId || '');
+    if (inviteId) acceptedInviteIds.add(inviteId);
+    const email = String(m.email || '');
+    result.push({
+      id: d.id,
+      username: email.split('@')[0] || d.id.slice(0, 8),
+      full_name: String(m.fullName || email),
+      email,
+      role: email.toLowerCase() === SUPER_ADMIN_EMAIL ? 'super_admin' : m.role === 'owner' ? 'owner' : 'staff',
+      approval_status: m.approvalStatus === 'suspended' ? 'suspended' : 'approved',
+      permissions:
+        m.role === 'owner'
+          ? { ...ALL_TRUE_PERMISSIONS }
+          : toUiPermissions(m.permissions as Partial<FirestorePermissions>),
+      has_google: 1,
+      created_at: timestampToIso(m.createdAt),
+      inviteId: inviteId || undefined,
+      isPendingInvite: false,
+    });
+  }
+
+  const mergedInvites = new Map<string, Record<string, unknown>>();
+  for (const d of legacyInvitesDocs) {
+    mergedInvites.set(d.id, d.data());
+  }
+  for (const d of wsInvitesSnap.docs) {
+    mergedInvites.set(d.id, d.data());
+  }
+
+  for (const [invId, inv] of mergedInvites.entries()) {
+    if (inv.acceptedUid || acceptedInviteIds.has(invId)) continue;
+    const email = String(inv.email || '');
+    result.push({
+      id: `inv_${invId}`,
+      username: email.split('@')[0] || 'invited',
+      full_name: String(inv.fullName || email),
+      email,
+      role: inv.role === 'owner' ? 'owner' : 'staff',
+      approval_status: inv.approvalStatus === 'suspended' ? 'suspended' : 'approved',
+      permissions:
+        inv.role === 'owner'
+          ? { ...ALL_TRUE_PERMISSIONS }
+          : toUiPermissions(inv.permissions as Partial<FirestorePermissions>),
+      has_google: 1,
+      created_at: timestampToIso(inv.createdAt),
+      inviteId: invId,
+      isPendingInvite: true,
+    });
+  }
+
+  return result.sort((a, b) => a.created_at.localeCompare(b.created_at));
 }
 
 export async function inviteWorkspaceStaff(params: {
@@ -1307,13 +1403,18 @@ export async function inviteWorkspaceStaff(params: {
     const ownerUid = String(wsData.ownerUid || auth.currentUser?.uid || '');
     const workspaceName = truncateStr(wsData.companyName || wsData.name, 140, DEFAULT_COMPANY_NAME);
 
-    const existingSnap = await getDocs(
-      query(collection(db, 'staffInvites'), where('workspaceId', '==', params.workspaceId), limit(100))
-    );
-    const duplicate = existingSnap.docs.find(
+    const [membersSnap, wsInvitesSnap] = await Promise.all([
+      getDocs(query(collection(db, 'workspaces', params.workspaceId, 'members'), limit(100))),
+      getDocs(query(collection(db, 'workspaces', params.workspaceId, 'invites'), limit(100))),
+    ]);
+
+    const duplicateMember = membersSnap.docs.find(
       (d) => String(d.data().email || '').toLowerCase() === cleanEmail
     );
-    if (duplicate) {
+    const duplicateInvite = wsInvitesSnap.docs.find(
+      (d) => String(d.data().email || '').toLowerCase() === cleanEmail
+    );
+    if (duplicateMember || duplicateInvite) {
       throw new Error('এই Google ইমেইলটি ইতিমধ্যে এই ওয়ার্কস্পেসে আমন্ত্রিত বা যুক্ত আছে।');
     }
 
@@ -1323,7 +1424,7 @@ export async function inviteWorkspaceStaff(params: {
         ? toFirestorePermissions(ALL_TRUE_PERMISSIONS)
         : toFirestorePermissions(params.permissions);
 
-    await setDoc(doc(db, 'staffInvites', inviteId), {
+    const invitePayload = {
       workspaceId: params.workspaceId,
       workspaceName,
       ownerUid,
@@ -1335,11 +1436,16 @@ export async function inviteWorkspaceStaff(params: {
       acceptedUid: '',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'staffInvites', inviteId), invitePayload);
+    batch.set(doc(db, 'workspaces', params.workspaceId, 'invites', inviteId), invitePayload);
+    await batch.commit();
 
     return `${params.fullName} (${cleanEmail}) কে আমন্ত্রণ যুক্ত করা হয়েছে। তিনি Google দিয়ে লগইন করলেই এই অনুমতিসহ প্রবেশ করতে পারবেন।`;
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, 'staffInvites');
+    handleFirestoreError(error, OperationType.CREATE, `workspaces/${params.workspaceId}/invites`);
   }
 }
 
@@ -1364,11 +1470,23 @@ export async function updateWorkspaceMemberPermissions(
       });
     }
     if (targetUser.inviteId) {
-      batch.update(doc(db, 'staffInvites', targetUser.inviteId), {
-        role,
-        permissions: nextPerms,
-        updatedAt: serverTimestamp(),
-      });
+      const staffInvRef = doc(db, 'staffInvites', targetUser.inviteId);
+      const wsInvRef = doc(db, 'workspaces', workspaceId, 'invites', targetUser.inviteId);
+      const [staffInvSnap, wsInvSnap] = await Promise.all([getDoc(staffInvRef), getDoc(wsInvRef)]);
+      if (staffInvSnap.exists()) {
+        batch.update(staffInvRef, {
+          role,
+          permissions: nextPerms,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      if (wsInvSnap.exists()) {
+        batch.update(wsInvRef, {
+          role,
+          permissions: nextPerms,
+          updatedAt: serverTimestamp(),
+        });
+      }
     }
     await batch.commit();
     return `${targetUser.full_name}-এর রোল ও অনুমতি আপডেট করা হয়েছে।`;
@@ -1391,10 +1509,21 @@ export async function toggleWorkspaceMemberStatus(
       });
     }
     if (targetUser.inviteId) {
-      batch.update(doc(db, 'staffInvites', targetUser.inviteId), {
-        approvalStatus: nextStatus,
-        updatedAt: serverTimestamp(),
-      });
+      const staffInvRef = doc(db, 'staffInvites', targetUser.inviteId);
+      const wsInvRef = doc(db, 'workspaces', workspaceId, 'invites', targetUser.inviteId);
+      const [staffInvSnap, wsInvSnap] = await Promise.all([getDoc(staffInvRef), getDoc(wsInvRef)]);
+      if (staffInvSnap.exists()) {
+        batch.update(staffInvRef, {
+          approvalStatus: nextStatus,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      if (wsInvSnap.exists()) {
+        batch.update(wsInvRef, {
+          approvalStatus: nextStatus,
+          updatedAt: serverTimestamp(),
+        });
+      }
     }
     await batch.commit();
     return nextStatus === 'approved'
@@ -1416,6 +1545,7 @@ export async function removeWorkspaceMember(
     }
     if (targetUser.inviteId) {
       batch.delete(doc(db, 'staffInvites', targetUser.inviteId));
+      batch.delete(doc(db, 'workspaces', workspaceId, 'invites', targetUser.inviteId));
     }
     await batch.commit();
     return `${targetUser.full_name} কে টিম থেকে সরানো হয়েছে।`;
@@ -1563,7 +1693,7 @@ export async function createWorkspaceBySuperAdmin(params: {
 
     if (cleanInviteEmail && cleanInviteEmail !== current.email.toLowerCase()) {
       const invId = makeDocId('inv');
-      await setDoc(doc(db, 'staffInvites', invId), {
+      const invitePayload = {
         workspaceId: wsId,
         workspaceName: truncateStr(cleanCompany, 140),
         ownerUid: current.uid,
@@ -1575,7 +1705,11 @@ export async function createWorkspaceBySuperAdmin(params: {
         acceptedUid: '',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+      const invBatch = writeBatch(db);
+      invBatch.set(doc(db, 'staffInvites', invId), invitePayload);
+      invBatch.set(doc(db, 'workspaces', wsId, 'invites', invId), invitePayload);
+      await invBatch.commit();
     }
 
     return cleanInviteEmail
@@ -1623,7 +1757,7 @@ export async function deleteWorkspaceBySuperAdmin(workspaceId: string): Promise<
     throw new Error('মূল সুপার অ্যাডমিন ওয়ার্কস্পেস মুছে ফেলা যাবে না।');
   }
   try {
-    const subcollections = ['customers', 'payments', 'packages', 'members', 'private'];
+    const subcollections = ['customers', 'payments', 'packages', 'members', 'invites', 'private'];
     const refsToDelete = [];
 
     for (const sub of subcollections) {

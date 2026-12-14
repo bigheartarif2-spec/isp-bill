@@ -495,6 +495,10 @@
       "schema": { "$ref": "#/entities/WorkspaceMember" },
       "description": "Workspace member roles and RBAC permissions."
     },
+    "/workspaces/{workspaceId}/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/StaffInvite" },
+      "description": "Workspace-scoped copy of pending staff/owner invitations for owner listing."
+    },
     "/workspaces/{workspaceId}/packages/{packageId}": {
       "schema": { "$ref": "#/entities/Package" },
       "description": "ISP internet packages."
