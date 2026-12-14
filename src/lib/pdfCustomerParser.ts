@@ -88,7 +88,7 @@ async function renderPageToJpeg(page: PDFPageProxy): Promise<{
   isBlank: boolean;
 }> {
   const baseViewport = page.getViewport({ scale: 1 });
-  const scale = Math.min(2.2, Math.max(1.4, 1550 / Math.max(baseViewport.width, 400)));
+  const scale = Math.min(2.1, Math.max(1.35, 1500 / Math.max(baseViewport.width, 400)));
   const viewport = page.getViewport({ scale });
 
   const canvas = document.createElement('canvas');
@@ -114,7 +114,7 @@ async function renderPageToJpeg(page: PDFPageProxy): Promise<{
     return { imageBase64: '', isBlank: true };
   }
 
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
   canvas.width = 0;
   canvas.height = 0;
   const commaIdx = dataUrl.indexOf(',');
@@ -236,9 +236,20 @@ export async function parsePdfFileToCustomers(params: {
           signal,
         });
 
-        const json = (await res.json()) as { customers?: unknown[]; error?: string };
+        const rawText = await res.text();
+        let json: { customers?: unknown[]; error?: string } = {};
+        try {
+          json = rawText ? (JSON.parse(rawText) as { customers?: unknown[]; error?: string }) : {};
+        } catch {
+          throw new Error(
+            res.ok
+              ? `পৃষ্ঠা ${pageNum} এর সার্ভার উত্তর পড়া যায়নি।`
+              : `পৃষ্ঠা ${pageNum} বিশ্লেষণ ব্যর্থ (${res.status})। সার্ভারে API কনফিগারেশন বা GEMINI_API_KEY যাচাই করুন।`
+          );
+        }
+
         if (!res.ok) {
-          throw new Error(json.error || `পৃষ্ঠা ${pageNum} বিশ্লেষণ ব্যর্থ হয়েছে।`);
+          throw new Error(json.error || `পৃষ্ঠা ${pageNum} বিশ্লেষণ ব্যর্থ হয়েছে (${res.status})।`);
         }
 
         const rows = Array.isArray(json.customers)

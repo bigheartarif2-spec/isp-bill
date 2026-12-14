@@ -36,6 +36,23 @@ export function initGoogleDriveAuth(
   });
 }
 
+function formatGoogleAuthError(err: unknown): Error {
+  const code =
+    err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+  const msg = err instanceof Error ? err.message : String(err || '');
+
+  if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'এই ডোমেইন';
+    return new Error(
+      `ডোমেইনটি (${host}) Firebase-এ অনুমোদিত নয়। Firebase Console > Authentication > Settings > Authorized domains-এ "${host}" যোগ করুন।`
+    );
+  }
+  if (code === 'auth/user-mismatch' || msg.includes('user-mismatch')) {
+    return new Error('অনুগ্রহ করে আপনার বর্তমান লগইন করা Google অ্যাকাউন্টটিই নির্বাচন করুন।');
+  }
+  return err instanceof Error ? err : new Error('Google লগইন ব্যর্থ হয়েছে।');
+}
+
 export async function signInWithGoogleApp(): Promise<{
   user: User;
   idToken: string;
@@ -45,6 +62,8 @@ export async function signInWithGoogleApp(): Promise<{
     const result = await signInWithPopup(auth, googleAuthProvider);
     const idToken = await result.user.getIdToken();
     return { user: result.user, idToken };
+  } catch (err) {
+    throw formatGoogleAuthError(err);
   } finally {
     isSigningIn = false;
   }
@@ -68,10 +87,7 @@ export async function googleDriveSignIn(): Promise<{
     }
     return { user: result.user, accessToken, idToken };
   } catch (err) {
-    if (err instanceof Error && err.message.includes('user-mismatch')) {
-      throw new Error('অনুগ্রহ করে আপনার বর্তমান লগইন করা Google অ্যাকাউন্টটিই নির্বাচন করুন।');
-    }
-    throw err;
+    throw formatGoogleAuthError(err);
   } finally {
     isSigningIn = false;
   }
