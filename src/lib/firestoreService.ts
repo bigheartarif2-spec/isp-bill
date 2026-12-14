@@ -1,0 +1,2080 @@
+import type { User } from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  increment,
+  limit,
+  orderBy,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import type {
+  Customer,
+  CustomerCounts,
+  DashboardData,
+  PackageItem,
+  Payment,
+  RouterSettings,
+  StaffPermissions,
+  UserInfo,
+  WorkspaceSummary,
+  WorkspaceUser,
+} from '../types/isp';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
+
+export const SUPER_ADMIN_EMAIL = 'bigheart.arif2@gmail.com';
+export const HOME_WORKSPACE_ID = 'ws_1';
+const DEFAULT_COMPANY_NAME = 'শাহাদাৎ ফাইবার নেটওয়ার্ক';
+const DEFAULT_COMPANY_ADDRESS = 'সেনবাগ, নোয়াখালী';
+const DEFAULT_COMPANY_PHONE = '01800-000000';
+
+export interface FirestorePermissions {
+  view_dashboard_summary: boolean;
+  view_customers: boolean;
+  view_payments: boolean;
+  view_reports: boolean;
+  collect_bill: boolean;
+  add_customer: boolean;
+  edit_customer: boolean;
+  delete_customer: boolean;
+}
+
+export function toFirestorePermissions(p?: Partial<StaffPermissions> | null): FirestorePermissions {
+  return {
+    view_dashboard_summary: Boolean(p?.view_dashboard_summary),
+    view_customers: Boolean(p?.view_customers),
+    view_payments: Boolean(p?.view_payments),
+    view_reports: Boolean(p?.view_reports),
+    collect_bill: Boolean(p?.collect_bill),
+    add_customer: Boolean(p?.add_customer),
+    edit_customer: Boolean(p?.edit_customer),
+    delete_customer: Boolean(p?.delete_customer),
+  };
+}
+
+export function toUiPermissions(p?: Partial<FirestorePermissions> | null): StaffPermissions {
+  return {
+    view_dashboard_summary: Boolean(p?.view_dashboard_summary),
+    view_customers: Boolean(p?.view_customers),
+    view_payments: Boolean(p?.view_payments),
+    view_reports: Boolean(p?.view_reports),
+    collect_bill: Boolean(p?.collect_bill),
+    add_customer: Boolean(p?.add_customer),
+    edit_customer: Boolean(p?.edit_customer),
+    delete_customer: Boolean(p?.delete_customer),
+    toggle_mikrotik: false,
+  };
+}
+
+export const ALL_TRUE_PERMISSIONS: StaffPermissions = {
+  view_dashboard_summary: true,
+  view_customers: true,
+  view_payments: true,
+  view_reports: true,
+  collect_bill: true,
+  add_customer: true,
+  edit_customer: true,
+  delete_customer: true,
+  toggle_mikrotik: false,
+};
+
+function sanitizeDocId(raw: string, prefix = 'id'): string {
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 120);
+  return cleaned || `${prefix}_${Date.now().toString(36)}`;
+}
+
+function makeDocId(prefix: string): string {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function truncateStr(val: unknown, maxLen: number, fallback = ''): string {
+  const str = typeof val === 'string' ? val.trim() : val == null ? '' : String(val).trim();
+  const resolved = str || fallback;
+  return resolved.slice(0, maxLen);
+}
+
+export function getTodayDhakaYmd(): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Dhaka',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+function formatDhakaNowDateTime(): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Dhaka',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date());
+    const map: Record<string, string> = {};
+    for (const part of parts) {
+      map[part.type] = part.value;
+    }
+    const hour = map.hour === '24' ? '00' : map.hour || '00';
+    return `${map.year}-${map.month}-${map.day} ${hour}:${map.minute}:${map.second}`.slice(0, 25);
+  } catch {
+    return new Date().toISOString().replace('T', ' ').slice(0, 19);
+  }
+}
+
+function normalizeYmd(val: unknown, fallback: string): string {
+  const str = typeof val === 'string' ? val.trim().slice(0, 10) : '';
+  return /^\d{4}-\d{2}-\d{2}$/.test(str) ? str : fallback;
+}
+
+function timestampToIso(val: unknown): string {
+  if (val instanceof Timestamp) {
+    return val.toDate().toISOString();
+  }
+  if (val && typeof val === 'object' && 'toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+    return (val as { toDate: () => Date }).toDate().toISOString();
+  }
+  if (typeof val === 'string' && val) {
+    return val;
+  }
+  return new Date().toISOString();
+}
+
+function mapCustomerDoc(id: string, data: Record<string, unknown>): Customer {
+  return {
+    id,
+    customer_code: String(data.customerCode ?? ''),
+    pppoe_username: String(data.pppoeUsername ?? ''),
+    pppoe_password: String(data.pppoePassword ?? ''),
+    full_name: String(data.fullName ?? ''),
+    mobile: String(data.mobile ?? ''),
+    area: String(data.area ?? ''),
+    address: String(data.address ?? ''),
+    package_name: String(data.packageName ?? ''),
+    monthly_bill: Number(data.monthlyBill ?? 0),
+    expiry_date: String(data.expiryDate ?? getTodayDhakaYmd()),
+    balance: Number(data.balance ?? 0),
+    status: data.status === 'disabled' ? 'disabled' : 'active',
+    mikrotik_synced: 1,
+    last_mikrotik_error: '',
+    notes: String(data.notes ?? ''),
+    created_at: timestampToIso(data.createdAt),
+    updated_at: timestampToIso(data.updatedAt),
+  };
+}
+
+function mapPackageDoc(id: string, data: Record<string, unknown>): PackageItem {
+  const speed = String(data.speedLabel ?? '');
+  return {
+    id,
+    name: String(data.name ?? ''),
+    mikrotik_profile: speed || String(data.name ?? ''),
+    speed_label: speed,
+    monthly_price: Number(data.monthlyPrice ?? 0),
+  };
+}
+
+function mapPaymentDoc(id: string, data: Record<string, unknown>): Payment {
+  const methodRaw = String(data.method ?? 'Cash');
+  const method: Payment['method'] =
+    methodRaw === 'bKash' ? 'bKash' : methodRaw === 'Nagad' ? 'Nagad' : 'Cash';
+  return {
+    id,
+    customer_id: String(data.customerId ?? ''),
+    customer_code: String(data.customerCode ?? ''),
+    pppoe_username: String(data.pppoeUsername ?? ''),
+    full_name: String(data.fullName ?? ''),
+    amount: Number(data.amount ?? 0),
+    method,
+    previous_balance: Number(data.previousBalance ?? 0),
+    new_balance: Number(data.newBalance ?? 0),
+    previous_expiry: String(data.previousExpiry ?? ''),
+    new_expiry: String(data.newExpiry ?? ''),
+    collected_by: String(data.collectedBy ?? ''),
+    note: String(data.note ?? ''),
+    paid_at: String(data.paidAt ?? timestampToIso(data.createdAt).slice(0, 19).replace('T', ' ')),
+  };
+}
+
+export type AuthBootstrapResult =
+  | {
+      status: 'authenticated';
+      user: UserInfo;
+    }
+  | {
+      status: 'needs_workspace';
+      autoApproveWorkspaces: boolean;
+      email: string;
+      suggestedName: string;
+    }
+  | {
+      status: 'blocked';
+      approvalStatus: 'pending' | 'rejected' | 'suspended';
+      workspaceName?: string;
+      email?: string;
+      message: string;
+    };
+
+async function readAutoApproveConfig(): Promise<boolean> {
+  const path = 'appConfig/global';
+  try {
+    const snap = await getDoc(doc(db, 'appConfig', 'global'));
+    if (!snap.exists()) return true;
+    return snap.data().autoApproveWorkspaces !== false;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+async function seedDefaultPackagesForWorkspace(wsId: string): Promise<void> {
+  const pkgPath = `workspaces/${wsId}/packages`;
+  try {
+    const existing = await getDocs(query(collection(db, 'workspaces', wsId, 'packages'), limit(1)));
+    if (!existing.empty) return;
+    const batch = writeBatch(db);
+    const starterPackages = [
+      { id: 'pkg_30mbps', name: '30Mbps-Mac', speedLabel: '30 Mbps', monthlyPrice: 500 },
+      { id: 'pkg_35mbps', name: '35Mbps-Mac', speedLabel: '35 Mbps', monthlyPrice: 525 },
+      { id: 'pkg_20mbps', name: '20Mbps-Plus', speedLabel: '20 Mbps', monthlyPrice: 800 },
+    ];
+    for (const pkg of starterPackages) {
+      batch.set(doc(db, 'workspaces', wsId, 'packages', pkg.id), {
+        name: pkg.name,
+        speedLabel: pkg.speedLabel,
+        monthlyPrice: pkg.monthlyPrice,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, pkgPath);
+  }
+}
+
+export async function bootstrapSignedInUser(firebaseUser: User): Promise<AuthBootstrapResult> {
+  const uid = firebaseUser.uid;
+  const email = (firebaseUser.email || '').trim().toLowerCase();
+  const displayName = truncateStr(firebaseUser.displayName || email.split('@')[0] || 'User', 120, 'User');
+  const usernameHandle = email.split('@')[0] || uid.slice(0, 8);
+
+  if (!email) {
+    return {
+      status: 'blocked',
+      approvalStatus: 'rejected',
+      message: 'এই Google অ্যাকাউন্টে যাচাইকৃত ইমেইল পাওয়া যায়নি।',
+    };
+  }
+
+  const isSuperAdminAccount = email === SUPER_ADMIN_EMAIL && firebaseUser.emailVerified;
+
+  // Read user's profile doc if present
+  let userProfileData: Record<string, unknown> | null = null;
+  try {
+    const profileSnap = await getDoc(doc(db, 'users', uid));
+    if (profileSnap.exists()) {
+      userProfileData = profileSnap.data();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `users/${uid}`);
+  }
+
+  // SUPER ADMIN PATH
+  if (isSuperAdminAccount) {
+    // Ensure appConfig/global exists
+    try {
+      const cfgRef = doc(db, 'appConfig', 'global');
+      const cfgSnap = await getDoc(cfgRef);
+      if (!cfgSnap.exists()) {
+        await setDoc(cfgRef, {
+          autoApproveWorkspaces: true,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'appConfig/global');
+    }
+
+    // Ensure home workspace ws_1 exists
+    try {
+      const homeWsRef = doc(db, 'workspaces', HOME_WORKSPACE_ID);
+      const homeWsSnap = await getDoc(homeWsRef);
+      if (!homeWsSnap.exists()) {
+        const batch = writeBatch(db);
+        batch.set(homeWsRef, {
+          name: DEFAULT_COMPANY_NAME,
+          ownerUid: uid,
+          ownerEmail: email,
+          ownerName: displayName,
+          approvalStatus: 'approved',
+          companyName: DEFAULT_COMPANY_NAME,
+          companyAddress: DEFAULT_COMPANY_ADDRESS,
+          companyPhone: DEFAULT_COMPANY_PHONE,
+          customerCount: 0,
+          paymentCount: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'workspaces', HOME_WORKSPACE_ID, 'members', uid), {
+          uid,
+          workspaceId: HOME_WORKSPACE_ID,
+          inviteId: '',
+          email,
+          fullName: displayName,
+          role: 'owner',
+          approvalStatus: 'approved',
+          permissions: toFirestorePermissions(ALL_TRUE_PERMISSIONS),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'workspaces', HOME_WORKSPACE_ID, 'private', 'settings'), {
+          smsApiUrl: '',
+          smsSenderId: '',
+          smsApiKey: '',
+          updatedAt: serverTimestamp(),
+        });
+        if (!userProfileData) {
+          batch.set(doc(db, 'users', uid), {
+            uid,
+            email,
+            fullName: displayName,
+            activeWorkspaceId: HOME_WORKSPACE_ID,
+            roleHint: 'super_admin',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        await seedDefaultPackagesForWorkspace(HOME_WORKSPACE_ID);
+      } else if (!userProfileData) {
+        await setDoc(doc(db, 'users', uid), {
+          uid,
+          email,
+          fullName: displayName,
+          activeWorkspaceId: HOME_WORKSPACE_ID,
+          roleHint: 'super_admin',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `workspaces/${HOME_WORKSPACE_ID}`);
+    }
+
+    let activeWsId =
+      typeof userProfileData?.activeWorkspaceId === 'string' && userProfileData.activeWorkspaceId
+        ? userProfileData.activeWorkspaceId
+        : HOME_WORKSPACE_ID;
+
+    let activeWsName = DEFAULT_COMPANY_NAME;
+    try {
+      const wsSnap = await getDoc(doc(db, 'workspaces', activeWsId));
+      if (!wsSnap.exists() || wsSnap.data().approvalStatus !== 'approved') {
+        activeWsId = HOME_WORKSPACE_ID;
+        const fallbackSnap = await getDoc(doc(db, 'workspaces', HOME_WORKSPACE_ID));
+        if (fallbackSnap.exists()) {
+          activeWsName = String(fallbackSnap.data().companyName || fallbackSnap.data().name || DEFAULT_COMPANY_NAME);
+        }
+        if (userProfileData) {
+          await updateDoc(doc(db, 'users', uid), {
+            activeWorkspaceId: HOME_WORKSPACE_ID,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } else {
+        activeWsName = String(wsSnap.data().companyName || wsSnap.data().name || DEFAULT_COMPANY_NAME);
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `workspaces/${activeWsId}`);
+    }
+
+    return {
+      status: 'authenticated',
+      user: {
+        sub: uid,
+        username: usernameHandle,
+        fullName: truncateStr(userProfileData?.fullName, 120, displayName),
+        email,
+        role: 'super_admin',
+        workspaceId: activeWsId,
+        workspaceName: activeWsName,
+        homeWorkspaceId: HOME_WORKSPACE_ID,
+        permissions: { ...ALL_TRUE_PERMISSIONS },
+      },
+    };
+  }
+
+  // NON-SUPER-ADMIN: Check staffInvites first, then owned workspaces
+  let inviteDocs: Array<{ id: string; data: Record<string, unknown> }> = [];
+  try {
+    const invSnap = await getDocs(
+      query(collection(db, 'staffInvites'), where('email', '==', email), limit(10))
+    );
+    inviteDocs = invSnap.docs.map((d) => ({ id: d.id, data: d.data() }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'staffInvites');
+  }
+
+  let ownedWorkspaces: Array<{ id: string; data: Record<string, unknown> }> = [];
+  try {
+    const wsSnap = await getDocs(
+      query(collection(db, 'workspaces'), where('ownerUid', '==', uid), limit(10))
+    );
+    ownedWorkspaces = wsSnap.docs.map((d) => ({ id: d.id, data: d.data() }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'workspaces');
+  }
+
+  // Prefer approved invite if user has one (or if user profile points to it)
+  const approvedInvite =
+    inviteDocs.find(
+      (i) =>
+        i.data.approvalStatus === 'approved' &&
+        (!userProfileData?.activeWorkspaceId || i.data.workspaceId === userProfileData.activeWorkspaceId)
+    ) || inviteDocs.find((i) => i.data.approvalStatus === 'approved');
+
+  if (approvedInvite) {
+    const wsId = String(approvedInvite.data.workspaceId);
+    const invRole = approvedInvite.data.role === 'owner' ? 'owner' : 'staff';
+    const memberRef = doc(db, 'workspaces', wsId, 'members', uid);
+
+    let memberSnapData: Record<string, unknown> | null = null;
+    try {
+      const mSnap = await getDoc(memberRef);
+      if (mSnap.exists()) {
+        memberSnapData = mSnap.data();
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `workspaces/${wsId}/members/${uid}`);
+    }
+
+    if (!memberSnapData) {
+      try {
+        const batch = writeBatch(db);
+        const invPerms = toFirestorePermissions(approvedInvite.data.permissions as Partial<StaffPermissions>);
+        batch.set(memberRef, {
+          uid,
+          workspaceId: wsId,
+          inviteId: approvedInvite.id,
+          email,
+          fullName: truncateStr(approvedInvite.data.fullName, 120, displayName),
+          role: invRole,
+          approvalStatus: 'approved',
+          permissions: invPerms,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        if (String(approvedInvite.data.acceptedUid || '') === '') {
+          batch.update(doc(db, 'staffInvites', approvedInvite.id), {
+            acceptedUid: uid,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        if (!userProfileData) {
+          batch.set(doc(db, 'users', uid), {
+            uid,
+            email,
+            fullName: truncateStr(approvedInvite.data.fullName, 120, displayName),
+            activeWorkspaceId: wsId,
+            roleHint: invRole,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.update(doc(db, 'users', uid), {
+            activeWorkspaceId: wsId,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+
+        memberSnapData = {
+          fullName: truncateStr(approvedInvite.data.fullName, 120, displayName),
+          role: invRole,
+          approvalStatus: 'approved',
+          permissions: invPerms,
+        };
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `workspaces/${wsId}/members/${uid}`);
+      }
+    }
+
+    if (memberSnapData.approvalStatus !== 'approved') {
+      return {
+        status: 'blocked',
+        approvalStatus: 'suspended',
+        workspaceName: String(approvedInvite.data.workspaceName || ''),
+        email,
+        message: 'আপনার স্টাফ অ্যাকাউন্টটি সাময়িকভাবে স্থগিত করা হয়েছে। ISP মালিকের সাথে যোগাযোগ করুন।',
+      };
+    }
+
+    let wsData: Record<string, unknown> | null = null;
+    try {
+      const wsSnap = await getDoc(doc(db, 'workspaces', wsId));
+      if (!wsSnap.exists()) {
+        return {
+          status: 'blocked',
+          approvalStatus: 'rejected',
+          email,
+          message: 'এই ওয়ার্কস্পেসটি আর বিদ্যমান নেই।',
+        };
+      }
+      wsData = wsSnap.data();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `workspaces/${wsId}`);
+    }
+
+    const wsStatus = wsData.approvalStatus as 'pending' | 'approved' | 'rejected' | 'suspended';
+    if (wsStatus !== 'approved') {
+      return {
+        status: 'blocked',
+        approvalStatus: wsStatus,
+        workspaceName: String(wsData.companyName || wsData.name || ''),
+        email,
+        message:
+          wsStatus === 'pending'
+            ? 'এই ISP ওয়ার্কস্পেসটি এখনো সুপার অ্যাডমিনের অনুমোদনের অপেক্ষায় রয়েছে।'
+            : wsStatus === 'suspended'
+            ? 'এই ISP ওয়ার্কস্পেসটি সাময়িকভাবে স্থগিত করা হয়েছে।'
+            : 'এই ISP ওয়ার্কস্পেসটির অনুমোদন বাতিল করা হয়েছে।',
+      };
+    }
+
+    const liveRole = memberSnapData.role === 'owner' ? 'owner' : 'staff';
+    return {
+      status: 'authenticated',
+      user: {
+        sub: uid,
+        username: usernameHandle,
+        fullName: truncateStr(memberSnapData.fullName, 120, displayName),
+        email,
+        role: liveRole,
+        workspaceId: wsId,
+        workspaceName: String(wsData.companyName || wsData.name || ''),
+        permissions:
+          liveRole === 'owner'
+            ? { ...ALL_TRUE_PERMISSIONS }
+            : toUiPermissions(memberSnapData.permissions as Partial<FirestorePermissions>),
+      },
+    };
+  }
+
+  // If they had a suspended invite and don't own any workspace
+  if (inviteDocs.length > 0 && ownedWorkspaces.length === 0) {
+    const blockedInv = inviteDocs[0];
+    return {
+      status: 'blocked',
+      approvalStatus: 'suspended',
+      workspaceName: String(blockedInv.data.workspaceName || ''),
+      email,
+      message: 'আপনার স্টাফ অ্যাকাউন্টটি স্থগিত করা হয়েছে। আপনার ISP মালিকের সাথে যোগাযোগ করুন।',
+    };
+  }
+
+  // Owned workspaces
+  if (ownedWorkspaces.length > 0) {
+    const preferred =
+      ownedWorkspaces.find((w) => w.id === userProfileData?.activeWorkspaceId) || ownedWorkspaces[0];
+    const wsStatus = preferred.data.approvalStatus as 'pending' | 'approved' | 'rejected' | 'suspended';
+    const wsName = String(preferred.data.companyName || preferred.data.name || '');
+
+    if (wsStatus !== 'approved') {
+      return {
+        status: 'blocked',
+        approvalStatus: wsStatus,
+        workspaceName: wsName,
+        email,
+        message:
+          wsStatus === 'pending'
+            ? 'আপনার ISP ওয়ার্কস্পেস আবেদন সুপার অ্যাডমিনের অনুমোদনের অপেক্ষায় রয়েছে।'
+            : wsStatus === 'suspended'
+            ? 'আপনার ISP ওয়ার্কস্পেসটি সাময়িকভাবে স্থগিত করা হয়েছে।'
+            : 'আপনার ISP ওয়ার্কস্পেস আবেদনটি অনুমোদিত হয়নি।',
+      };
+    }
+
+    if (!userProfileData) {
+      try {
+        await setDoc(doc(db, 'users', uid), {
+          uid,
+          email,
+          fullName: truncateStr(preferred.data.ownerName, 120, displayName),
+          activeWorkspaceId: preferred.id,
+          roleHint: 'owner',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
+      }
+    }
+
+    return {
+      status: 'authenticated',
+      user: {
+        sub: uid,
+        username: usernameHandle,
+        fullName: truncateStr(userProfileData?.fullName || preferred.data.ownerName, 120, displayName),
+        email,
+        role: 'owner',
+        workspaceId: preferred.id,
+        workspaceName: wsName,
+        permissions: { ...ALL_TRUE_PERMISSIONS },
+      },
+    };
+  }
+
+  // Brand new user -> needs workspace onboarding
+  const autoApproveWorkspaces = await readAutoApproveConfig();
+  return {
+    status: 'needs_workspace',
+    autoApproveWorkspaces,
+    email,
+    suggestedName: displayName,
+  };
+}
+
+export async function createNewWorkspaceForCurrentUser(params: {
+  firebaseUser: User;
+  companyName: string;
+  fullName: string;
+}): Promise<{
+  approved: boolean;
+  approvalStatus: 'approved' | 'pending';
+  workspaceId: string;
+  workspaceName: string;
+  user?: UserInfo;
+}> {
+  const { firebaseUser } = params;
+  const uid = firebaseUser.uid;
+  const email = (firebaseUser.email || '').trim().toLowerCase();
+  const cleanCompanyName = truncateStr(params.companyName, 120);
+  const cleanFullName = truncateStr(params.fullName, 120, email.split('@')[0] || 'Owner');
+  if (!cleanCompanyName) {
+    throw new Error('আপনার ISP প্রতিষ্ঠানের নাম লিখুন।');
+  }
+
+  const autoApprove = await readAutoApproveConfig();
+  const isSuper = email === SUPER_ADMIN_EMAIL && firebaseUser.emailVerified;
+  const approvalStatus: 'approved' | 'pending' = isSuper || autoApprove ? 'approved' : 'pending';
+  const wsId = makeDocId('ws');
+
+  try {
+    const profileSnap = await getDoc(doc(db, 'users', uid));
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'workspaces', wsId), {
+      name: cleanCompanyName,
+      ownerUid: uid,
+      ownerEmail: email,
+      ownerName: cleanFullName,
+      approvalStatus,
+      companyName: truncateStr(cleanCompanyName, 140),
+      companyAddress: 'বাংলাদেশ',
+      companyPhone: '01700-000000',
+      customerCount: 0,
+      paymentCount: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'workspaces', wsId, 'members', uid), {
+      uid,
+      workspaceId: wsId,
+      inviteId: '',
+      email,
+      fullName: cleanFullName,
+      role: 'owner',
+      approvalStatus: 'approved',
+      permissions: toFirestorePermissions(ALL_TRUE_PERMISSIONS),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'workspaces', wsId, 'private', 'settings'), {
+      smsApiUrl: '',
+      smsSenderId: '',
+      smsApiKey: '',
+      updatedAt: serverTimestamp(),
+    });
+
+    if (profileSnap.exists()) {
+      batch.update(doc(db, 'users', uid), {
+        activeWorkspaceId: wsId,
+        fullName: cleanFullName,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(doc(db, 'users', uid), {
+        uid,
+        email,
+        fullName: cleanFullName,
+        activeWorkspaceId: wsId,
+        roleHint: 'owner',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `workspaces/${wsId}`);
+  }
+
+  if (approvalStatus === 'approved') {
+    await seedDefaultPackagesForWorkspace(wsId);
+    return {
+      approved: true,
+      approvalStatus,
+      workspaceId: wsId,
+      workspaceName: cleanCompanyName,
+      user: {
+        sub: uid,
+        username: email.split('@')[0] || uid.slice(0, 8),
+        fullName: cleanFullName,
+        email,
+        role: 'owner',
+        workspaceId: wsId,
+        workspaceName: cleanCompanyName,
+        permissions: { ...ALL_TRUE_PERMISSIONS },
+      },
+    };
+  }
+
+  return {
+    approved: false,
+    approvalStatus,
+    workspaceId: wsId,
+    workspaceName: cleanCompanyName,
+  };
+}
+
+export function computeCustomerCounts(allCustomers: Customer[], today: string): CustomerCounts {
+  let active = 0;
+  let disabled = 0;
+  let due = 0;
+  let expiring_today = 0;
+  for (const c of allCustomers) {
+    if (c.status === 'active') active += 1;
+    else disabled += 1;
+    if (c.balance < 0) due += 1;
+    if (c.expiry_date <= today) expiring_today += 1;
+  }
+  return {
+    all: allCustomers.length,
+    active,
+    disabled,
+    due,
+    expiring_today,
+  };
+}
+
+export function filterCustomerList(
+  allCustomers: Customer[],
+  today: string,
+  searchQuery: string,
+  areaFilter: string,
+  statusFilter: string
+): Customer[] {
+  const q = searchQuery.trim().toLowerCase();
+  return allCustomers.filter((c) => {
+    if (areaFilter !== 'all' && c.area !== areaFilter) return false;
+    if (statusFilter === 'active' && c.status !== 'active') return false;
+    if (statusFilter === 'disabled' && c.status !== 'disabled') return false;
+    if (statusFilter === 'due' && c.balance >= 0) return false;
+    if (statusFilter === 'expiring_today' && c.expiry_date > today) return false;
+    if (q) {
+      const hay = `${c.customer_code} ${c.pppoe_username} ${c.full_name} ${c.mobile} ${c.area} ${c.address}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+export interface WorkspaceSnapshotData {
+  dashboard: DashboardData;
+  allCustomers: Customer[];
+  counts: CustomerCounts;
+  packages: PackageItem[];
+  allPayments: Payment[];
+}
+
+export async function fetchWorkspaceSnapshot(
+  workspaceId: string,
+  user: UserInfo
+): Promise<WorkspaceSnapshotData> {
+  const today = getTodayDhakaYmd();
+  const isManager = user.role === 'super_admin' || user.role === 'owner';
+  const can = (perm: keyof StaffPermissions) => isManager || Boolean(user.permissions?.[perm]);
+
+  let wsData: Record<string, unknown> = {};
+  try {
+    const wsSnap = await getDoc(doc(db, 'workspaces', workspaceId));
+    if (!wsSnap.exists()) {
+      throw new Error('ওয়ার্কস্পেসটি পাওয়া যায়নি।');
+    }
+    wsData = wsSnap.data();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `workspaces/${workspaceId}`);
+  }
+
+  let allCustomers: Customer[] = [];
+  if (can('view_customers') || can('view_reports')) {
+    const custPath = `workspaces/${workspaceId}/customers`;
+    try {
+      const snap = await getDocs(query(collection(db, 'workspaces', workspaceId, 'customers'), limit(2000)));
+      allCustomers = snap.docs
+        .map((d) => mapCustomerDoc(d.id, d.data()))
+        .sort((a, b) => b.created_at.localeCompare(a.created_at));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, custPath);
+    }
+  }
+
+  let packages: PackageItem[] = [];
+  if (can('view_customers') || can('add_customer') || can('edit_customer') || can('view_reports')) {
+    const pkgPath = `workspaces/${workspaceId}/packages`;
+    try {
+      const snap = await getDocs(query(collection(db, 'workspaces', workspaceId, 'packages'), limit(200)));
+      packages = snap.docs
+        .map((d) => mapPackageDoc(d.id, d.data()))
+        .sort((a, b) => a.monthly_price - b.monthly_price);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, pkgPath);
+    }
+  }
+
+  let allPayments: Payment[] = [];
+  if (can('view_payments')) {
+    const payPath = `workspaces/${workspaceId}/payments`;
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'workspaces', workspaceId, 'payments'), orderBy('createdAt', 'desc'), limit(1500))
+      );
+      allPayments = snap.docs.map((d) => mapPaymentDoc(d.id, d.data()));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, payPath);
+    }
+  }
+
+  const counts = computeCustomerCounts(allCustomers, today);
+  const currentMonthPrefix = today.slice(0, 7);
+  const monthCollection = allPayments
+    .filter((p) => p.paid_at.startsWith(currentMonthPrefix))
+    .reduce((sum, p) => sum + p.amount, 0);
+  const totalDue = allCustomers.reduce((sum, c) => sum + (c.balance < 0 ? Math.abs(c.balance) : 0), 0);
+
+  const expiringToday = allCustomers
+    .filter((c) => c.expiry_date <= today)
+    .sort((a, b) => a.expiry_date.localeCompare(b.expiry_date))
+    .slice(0, 15);
+
+  const areasSet = new Set<string>();
+  for (const c of allCustomers) {
+    if (c.area.trim()) areasSet.add(c.area.trim());
+  }
+  const areas = Array.from(areasSet).sort((a, b) => a.localeCompare(b));
+
+  const summaryHidden = !can('view_dashboard_summary');
+
+  return {
+    dashboard: {
+      today,
+      summaryHidden,
+      summary: {
+        totalCustomers: counts.all,
+        activeCustomers: counts.active,
+        disabledCustomers: counts.disabled,
+        monthCollection,
+        totalDue,
+        expiringTodayCount: counts.expiring_today,
+      },
+      expiringToday,
+      recentPayments: allPayments.slice(0, 8),
+      areas,
+      company: {
+        company_name: String(wsData.companyName || wsData.name || DEFAULT_COMPANY_NAME),
+        company_address: String(wsData.companyAddress || DEFAULT_COMPANY_ADDRESS),
+        company_phone: String(wsData.companyPhone || DEFAULT_COMPANY_PHONE),
+      },
+    },
+    allCustomers,
+    counts,
+    packages,
+    allPayments,
+  };
+}
+
+export async function fetchCustomersForModal(workspaceId: string): Promise<Customer[]> {
+  const custPath = `workspaces/${workspaceId}/customers`;
+  try {
+    const snap = await getDocs(query(collection(db, 'workspaces', workspaceId, 'customers'), limit(2000)));
+    return snap.docs
+      .map((d) => mapCustomerDoc(d.id, d.data()))
+      .sort((a, b) => a.full_name.localeCompare(b.full_name));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, custPath);
+  }
+}
+
+export async function fetchPaymentsForModal(
+  workspaceId: string,
+  customerId?: string
+): Promise<Payment[]> {
+  const payPath = `workspaces/${workspaceId}/payments`;
+  try {
+    if (customerId) {
+      const snap = await getDocs(
+        query(
+          collection(db, 'workspaces', workspaceId, 'payments'),
+          where('customerId', '==', customerId),
+          limit(100)
+        )
+      );
+      return snap.docs
+        .map((d) => mapPaymentDoc(d.id, d.data()))
+        .sort((a, b) => b.paid_at.localeCompare(a.paid_at));
+    }
+    const snap = await getDocs(
+      query(collection(db, 'workspaces', workspaceId, 'payments'), orderBy('createdAt', 'desc'), limit(1500))
+    );
+    return snap.docs.map((d) => mapPaymentDoc(d.id, d.data()));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, payPath);
+  }
+}
+
+export interface CustomerMutationInput {
+  customer_code: string;
+  pppoe_username: string;
+  pppoe_password: string;
+  full_name: string;
+  mobile: string;
+  area: string;
+  address: string;
+  package_name: string;
+  monthly_bill: number;
+  expiry_date: string;
+  balance: number;
+  status: 'active' | 'disabled';
+  notes: string;
+}
+
+export async function saveCustomerRecord(
+  workspaceId: string,
+  input: CustomerMutationInput,
+  editingId?: string
+): Promise<string> {
+  const today = getTodayDhakaYmd();
+  const autoCode = `ISP-${Date.now().toString().slice(-6)}`;
+  const payload = {
+    customerCode: truncateStr(input.customer_code, 40, autoCode),
+    pppoeUsername: truncateStr(input.pppoe_username, 80),
+    pppoePassword: truncateStr(input.pppoe_password, 80, '123456'),
+    fullName: truncateStr(input.full_name, 120),
+    mobile: truncateStr(input.mobile, 32),
+    area: truncateStr(input.area, 80, 'সাধারণ'),
+    address: truncateStr(input.address, 240, ''),
+    packageName: truncateStr(input.package_name, 80, '30Mbps-Mac'),
+    monthlyBill: Math.max(0, Number(input.monthly_bill) || 0),
+    expiryDate: normalizeYmd(input.expiry_date, today),
+    balance: Number(input.balance) || 0,
+    status: input.status === 'disabled' ? 'disabled' : 'active',
+    notes: truncateStr(input.notes, 400, ''),
+  };
+
+  if (!payload.pppoeUsername || !payload.fullName || !payload.mobile) {
+    throw new Error('গ্রাহকের নাম, মোবাইল এবং PPPoE ইউজারনেম আবশ্যক।');
+  }
+
+  if (editingId) {
+    const docPath = `workspaces/${workspaceId}/customers/${editingId}`;
+    try {
+      await updateDoc(doc(db, 'workspaces', workspaceId, 'customers', editingId), {
+        ...payload,
+        updatedAt: serverTimestamp(),
+      });
+      return 'গ্রাহকের তথ্য সফলভাবে আপডেট হয়েছে।';
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, docPath);
+    }
+  } else {
+    const newId = makeDocId('cust');
+    const docPath = `workspaces/${workspaceId}/customers/${newId}`;
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'workspaces', workspaceId, 'customers', newId), {
+        ...payload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'workspaces', workspaceId), {
+        customerCount: increment(1),
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+      return 'নতুন গ্রাহক সফলভাবে যুক্ত হয়েছে।';
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, docPath);
+    }
+  }
+}
+
+export async function deleteCustomerRecord(workspaceId: string, customerId: string): Promise<string> {
+  const docPath = `workspaces/${workspaceId}/customers/${customerId}`;
+  try {
+    await runTransaction(db, async (tx) => {
+      const wsRef = doc(db, 'workspaces', workspaceId);
+      const custRef = doc(db, 'workspaces', workspaceId, 'customers', customerId);
+      const wsSnap = await tx.get(wsRef);
+      const currentCount = wsSnap.exists() ? Number(wsSnap.data().customerCount ?? 0) : 0;
+      tx.delete(custRef);
+      tx.update(wsRef, {
+        customerCount: Math.max(0, currentCount - 1),
+        updatedAt: serverTimestamp(),
+      });
+    });
+    return 'গ্রাহক তালিকা থেকে মুছে ফেলা হয়েছে।';
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, docPath);
+  }
+}
+
+export async function collectBillRecord(
+  workspaceId: string,
+  customer: Customer,
+  payload: {
+    amount: number;
+    method: 'Cash' | 'bKash' | 'Nagad';
+    extendMonth: boolean;
+    customNewExpiry: string;
+    reEnableStatus: boolean;
+    note: string;
+  },
+  collectorUser: UserInfo
+): Promise<string> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) {
+    throw new Error('অ্যাকাউন্ট সেশন পাওয়া যায়নি।');
+  }
+
+  const amount = Number(payload.amount);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error('জমার পরিমাণ অবশ্যই ১ টাকা বা তার বেশি হতে হবে।');
+  }
+
+  const today = getTodayDhakaYmd();
+  const previousBalance = Number(customer.balance) || 0;
+  const newBalance = previousBalance + amount;
+  const previousExpiry = normalizeYmd(customer.expiry_date, today);
+  const newExpiry = payload.extendMonth
+    ? normalizeYmd(payload.customNewExpiry, previousExpiry)
+    : previousExpiry;
+  const nextStatus: 'active' | 'disabled' =
+    customer.status === 'disabled' && payload.reEnableStatus ? 'active' : customer.status;
+
+  const payId = makeDocId('pay');
+  const payPath = `workspaces/${workspaceId}/payments/${payId}`;
+
+  try {
+    const batch = writeBatch(db);
+    // Collector-safe subset of fields on customer doc: balance, expiryDate, status, updatedAt
+    batch.update(doc(db, 'workspaces', workspaceId, 'customers', customer.id), {
+      balance: newBalance,
+      expiryDate: newExpiry,
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'workspaces', workspaceId, 'payments', payId), {
+      customerId: sanitizeDocId(customer.id, 'cust'),
+      customerCode: truncateStr(customer.customer_code, 40),
+      pppoeUsername: truncateStr(customer.pppoe_username, 80),
+      fullName: truncateStr(customer.full_name, 120),
+      amount,
+      method: payload.method,
+      previousBalance,
+      newBalance,
+      previousExpiry,
+      newExpiry,
+      collectedBy: truncateStr(collectorUser.fullName || collectorUser.email || 'Staff', 120, 'Staff'),
+      collectedByUid: uid,
+      note: truncateStr(payload.note, 240, ''),
+      paidAt: formatDhakaNowDateTime(),
+      createdAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'workspaces', workspaceId), {
+      paymentCount: increment(1),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return `${customer.full_name}-এর ৳${amount.toLocaleString('en-US')} বিল আদায় সফল হয়েছে।`;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, payPath);
+  }
+}
+
+export async function fetchWorkspaceSettings(workspaceId: string): Promise<RouterSettings> {
+  const wsPath = `workspaces/${workspaceId}`;
+  const privPath = `workspaces/${workspaceId}/private/settings`;
+  try {
+    const [wsSnap, privSnap] = await Promise.all([
+      getDoc(doc(db, 'workspaces', workspaceId)),
+      getDoc(doc(db, 'workspaces', workspaceId, 'private', 'settings')),
+    ]);
+    const ws = wsSnap.exists() ? wsSnap.data() : {};
+    const priv = privSnap.exists() ? privSnap.data() : {};
+    return {
+      company_name: String(ws.companyName || ws.name || DEFAULT_COMPANY_NAME),
+      company_address: String(ws.companyAddress || DEFAULT_COMPANY_ADDRESS),
+      company_phone: String(ws.companyPhone || DEFAULT_COMPANY_PHONE),
+      mikrotik_host: '',
+      mikrotik_port: 8728,
+      mikrotik_user: '',
+      has_mikrotik_password: false,
+      auto_disable_enabled: false,
+      sms_api_url: String(priv.smsApiUrl || ''),
+      sms_sender_id: String(priv.smsSenderId || ''),
+      has_sms_api_key: Boolean(priv.smsApiKey),
+      updated_at: ws.updatedAt ? timestampToIso(ws.updatedAt) : undefined,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `${wsPath} | ${privPath}`);
+  }
+}
+
+export async function saveWorkspaceSettings(
+  workspaceId: string,
+  data: {
+    company_name: string;
+    company_address: string;
+    company_phone: string;
+    sms_api_url: string;
+    sms_sender_id: string;
+    sms_api_key: string;
+  }
+): Promise<string> {
+  const wsRef = doc(db, 'workspaces', workspaceId);
+  const privRef = doc(db, 'workspaces', workspaceId, 'private', 'settings');
+  try {
+    const privSnap = await getDoc(privRef);
+    const existingApiKey = privSnap.exists() ? String(privSnap.data().smsApiKey || '') : '';
+    const nextCompanyName = truncateStr(data.company_name, 140, DEFAULT_COMPANY_NAME);
+
+    const batch = writeBatch(db);
+    batch.update(wsRef, {
+      name: truncateStr(nextCompanyName, 120, DEFAULT_COMPANY_NAME),
+      companyName: nextCompanyName,
+      companyAddress: truncateStr(data.company_address, 240, ''),
+      companyPhone: truncateStr(data.company_phone, 40, ''),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(privRef, {
+      smsApiUrl: truncateStr(data.sms_api_url, 300, ''),
+      smsSenderId: truncateStr(data.sms_sender_id, 60, ''),
+      smsApiKey: data.sms_api_key.trim() ? truncateStr(data.sms_api_key, 160) : existingApiKey,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return 'সেটিংস সফলভাবে সংরক্ষণ করা হয়েছে।';
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `workspaces/${workspaceId}/private/settings`);
+  }
+}
+
+export async function addWorkspacePackage(
+  workspaceId: string,
+  pkg: { name: string; speed_label: string; monthly_price: number }
+): Promise<void> {
+  const pkgId = makeDocId('pkg');
+  const pkgPath = `workspaces/${workspaceId}/packages/${pkgId}`;
+  try {
+    await setDoc(doc(db, 'workspaces', workspaceId, 'packages', pkgId), {
+      name: truncateStr(pkg.name, 80),
+      speedLabel: truncateStr(pkg.speed_label, 80, ''),
+      monthlyPrice: Math.max(1, Number(pkg.monthly_price) || 1),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, pkgPath);
+  }
+}
+
+export async function deleteWorkspacePackage(workspaceId: string, pkgId: string): Promise<void> {
+  const pkgPath = `workspaces/${workspaceId}/packages/${pkgId}`;
+  try {
+    const { deleteDoc } = await import('firebase/firestore');
+    await deleteDoc(doc(db, 'workspaces', workspaceId, 'packages', pkgId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, pkgPath);
+  }
+}
+
+// TEAM & GRANULAR STAFF RBAC (Google Email Invites + Members)
+export async function fetchWorkspaceTeam(workspaceId: string): Promise<WorkspaceUser[]> {
+  try {
+    const [membersSnap, invitesSnap] = await Promise.all([
+      getDocs(query(collection(db, 'workspaces', workspaceId, 'members'), limit(100))),
+      getDocs(query(collection(db, 'staffInvites'), where('workspaceId', '==', workspaceId), limit(100))),
+    ]);
+
+    const result: WorkspaceUser[] = [];
+    const acceptedInviteIds = new Set<string>();
+
+    for (const d of membersSnap.docs) {
+      const m = d.data();
+      const inviteId = String(m.inviteId || '');
+      if (inviteId) acceptedInviteIds.add(inviteId);
+      const email = String(m.email || '');
+      result.push({
+        id: d.id,
+        username: email.split('@')[0] || d.id.slice(0, 8),
+        full_name: String(m.fullName || email),
+        email,
+        role: email.toLowerCase() === SUPER_ADMIN_EMAIL ? 'super_admin' : m.role === 'owner' ? 'owner' : 'staff',
+        approval_status: m.approvalStatus === 'suspended' ? 'suspended' : 'approved',
+        permissions:
+          m.role === 'owner'
+            ? { ...ALL_TRUE_PERMISSIONS }
+            : toUiPermissions(m.permissions as Partial<FirestorePermissions>),
+        has_google: 1,
+        created_at: timestampToIso(m.createdAt),
+        inviteId: inviteId || undefined,
+        isPendingInvite: false,
+      });
+    }
+
+    for (const d of invitesSnap.docs) {
+      const inv = d.data();
+      if (inv.acceptedUid || acceptedInviteIds.has(d.id)) continue;
+      const email = String(inv.email || '');
+      result.push({
+        id: `inv_${d.id}`,
+        username: email.split('@')[0] || 'invited',
+        full_name: String(inv.fullName || email),
+        email,
+        role: inv.role === 'owner' ? 'owner' : 'staff',
+        approval_status: inv.approvalStatus === 'suspended' ? 'suspended' : 'approved',
+        permissions:
+          inv.role === 'owner'
+            ? { ...ALL_TRUE_PERMISSIONS }
+            : toUiPermissions(inv.permissions as Partial<FirestorePermissions>),
+        has_google: 1,
+        created_at: timestampToIso(inv.createdAt),
+        inviteId: d.id,
+        isPendingInvite: true,
+      });
+    }
+
+    return result.sort((a, b) => a.created_at.localeCompare(b.created_at));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `workspaces/${workspaceId}/members`);
+  }
+}
+
+export async function inviteWorkspaceStaff(params: {
+  workspaceId: string;
+  fullName: string;
+  email: string;
+  role: 'staff' | 'owner';
+  permissions: StaffPermissions;
+}): Promise<string> {
+  const cleanEmail = params.email.trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('স্টাফের সঠিক Google (Gmail) ইমেইল লিখুন।');
+  }
+
+  try {
+    const wsSnap = await getDoc(doc(db, 'workspaces', params.workspaceId));
+    if (!wsSnap.exists()) {
+      throw new Error('ওয়ার্কস্পেস পাওয়া যায়নি।');
+    }
+    const wsData = wsSnap.data();
+    const ownerUid = String(wsData.ownerUid || auth.currentUser?.uid || '');
+    const workspaceName = truncateStr(wsData.companyName || wsData.name, 140, DEFAULT_COMPANY_NAME);
+
+    const existingSnap = await getDocs(
+      query(collection(db, 'staffInvites'), where('workspaceId', '==', params.workspaceId), limit(100))
+    );
+    const duplicate = existingSnap.docs.find(
+      (d) => String(d.data().email || '').toLowerCase() === cleanEmail
+    );
+    if (duplicate) {
+      throw new Error('এই Google ইমেইলটি ইতিমধ্যে এই ওয়ার্কস্পেসে আমন্ত্রিত বা যুক্ত আছে।');
+    }
+
+    const inviteId = makeDocId('inv');
+    const perms =
+      params.role === 'owner'
+        ? toFirestorePermissions(ALL_TRUE_PERMISSIONS)
+        : toFirestorePermissions(params.permissions);
+
+    await setDoc(doc(db, 'staffInvites', inviteId), {
+      workspaceId: params.workspaceId,
+      workspaceName,
+      ownerUid,
+      email: truncateStr(cleanEmail, 160),
+      fullName: truncateStr(params.fullName, 120, cleanEmail.split('@')[0]),
+      role: params.role,
+      approvalStatus: 'approved',
+      permissions: perms,
+      acceptedUid: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    return `${params.fullName} (${cleanEmail}) কে আমন্ত্রণ যুক্ত করা হয়েছে। তিনি Google দিয়ে লগইন করলেই এই অনুমতিসহ প্রবেশ করতে পারবেন।`;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'staffInvites');
+  }
+}
+
+export async function updateWorkspaceMemberPermissions(
+  workspaceId: string,
+  targetUser: WorkspaceUser,
+  role: 'staff' | 'owner',
+  permissions: StaffPermissions
+): Promise<string> {
+  const nextPerms =
+    role === 'owner'
+      ? toFirestorePermissions(ALL_TRUE_PERMISSIONS)
+      : toFirestorePermissions(permissions);
+
+  try {
+    const batch = writeBatch(db);
+    if (!targetUser.isPendingInvite) {
+      batch.update(doc(db, 'workspaces', workspaceId, 'members', targetUser.id), {
+        role,
+        permissions: nextPerms,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    if (targetUser.inviteId) {
+      batch.update(doc(db, 'staffInvites', targetUser.inviteId), {
+        role,
+        permissions: nextPerms,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    return `${targetUser.full_name}-এর রোল ও অনুমতি আপডেট করা হয়েছে।`;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `workspaces/${workspaceId}/members/${targetUser.id}`);
+  }
+}
+
+export async function toggleWorkspaceMemberStatus(
+  workspaceId: string,
+  targetUser: WorkspaceUser,
+  nextStatus: 'approved' | 'suspended'
+): Promise<string> {
+  try {
+    const batch = writeBatch(db);
+    if (!targetUser.isPendingInvite) {
+      batch.update(doc(db, 'workspaces', workspaceId, 'members', targetUser.id), {
+        approvalStatus: nextStatus,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    if (targetUser.inviteId) {
+      batch.update(doc(db, 'staffInvites', targetUser.inviteId), {
+        approvalStatus: nextStatus,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    return nextStatus === 'approved'
+      ? `${targetUser.full_name} পুনরায় চালু করা হয়েছে।`
+      : `${targetUser.full_name} সাময়িকভাবে স্থগিত করা হয়েছে।`;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `workspaces/${workspaceId}/members/${targetUser.id}`);
+  }
+}
+
+export async function removeWorkspaceMember(
+  workspaceId: string,
+  targetUser: WorkspaceUser
+): Promise<string> {
+  try {
+    const batch = writeBatch(db);
+    if (!targetUser.isPendingInvite) {
+      batch.delete(doc(db, 'workspaces', workspaceId, 'members', targetUser.id));
+    }
+    if (targetUser.inviteId) {
+      batch.delete(doc(db, 'staffInvites', targetUser.inviteId));
+    }
+    await batch.commit();
+    return `${targetUser.full_name} কে টিম থেকে সরানো হয়েছে।`;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `workspaces/${workspaceId}/members/${targetUser.id}`);
+  }
+}
+
+// SUPER ADMIN OPERATIONS
+export async function fetchSuperAdminWorkspaces(): Promise<{
+  workspaces: WorkspaceSummary[];
+  pendingCount: number;
+  autoApproveWorkspaces: boolean;
+}> {
+  try {
+    const [wsSnap, autoApproveWorkspaces] = await Promise.all([
+      getDocs(query(collection(db, 'workspaces'), limit(200))),
+      readAutoApproveConfig(),
+    ]);
+
+    const workspaces: WorkspaceSummary[] = wsSnap.docs
+      .map((d) => {
+        const w = d.data();
+        const ownerEmail = String(w.ownerEmail || '');
+        const isSuperRow = d.id === HOME_WORKSPACE_ID && ownerEmail.toLowerCase() === SUPER_ADMIN_EMAIL;
+        return {
+          admin_id: String(w.ownerUid || ''),
+          workspace_id: d.id,
+          workspace_name: String(w.companyName || w.name || d.id),
+          username: ownerEmail.split('@')[0] || 'owner',
+          full_name: String(w.ownerName || ''),
+          email: ownerEmail,
+          has_google: 1,
+          role: (isSuperRow ? 'super_admin' : 'owner') as 'super_admin' | 'owner',
+          approval_status: (w.approvalStatus || 'pending') as WorkspaceSummary['approval_status'],
+          created_at: timestampToIso(w.createdAt),
+          customer_count: Number(w.customerCount ?? 0),
+          payment_count: Number(w.paymentCount ?? 0),
+        };
+      })
+      .sort((a, b) => a.created_at.localeCompare(b.created_at));
+
+    const pendingCount = workspaces.filter((w) => w.approval_status === 'pending').length;
+    return { workspaces, pendingCount, autoApproveWorkspaces };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'workspaces');
+  }
+}
+
+export async function updateWorkspaceApprovalStatus(
+  workspaceId: string,
+  status: 'approved' | 'rejected' | 'suspended'
+): Promise<string> {
+  const path = `workspaces/${workspaceId}`;
+  try {
+    await updateDoc(doc(db, 'workspaces', workspaceId), {
+      approvalStatus: status,
+      updatedAt: serverTimestamp(),
+    });
+    if (status === 'approved') {
+      await seedDefaultPackagesForWorkspace(workspaceId);
+    }
+    return status === 'approved'
+      ? 'ওয়ার্কস্পেস অনুমোদন করা হয়েছে।'
+      : status === 'suspended'
+      ? 'ওয়ার্কস্পেস স্থগিত করা হয়েছে।'
+      : 'ওয়ার্কস্পেস বাতিল করা হয়েছে।';
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function setAutoApproveWorkspacesConfig(enabled: boolean): Promise<{
+  autoApproveWorkspaces: boolean;
+  message: string;
+}> {
+  try {
+    await setDoc(doc(db, 'appConfig', 'global'), {
+      autoApproveWorkspaces: enabled,
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      autoApproveWorkspaces: enabled,
+      message: enabled
+        ? 'নতুন ISP স্বয়ংক্রিয় অনুমোদন (Auto-Approve) চালু করা হয়েছে।'
+        : 'নতুন ISP স্বয়ংক্রিয় অনুমোদন বন্ধ করা হয়েছে — এখন সুপার অ্যাডমিনের অনুমোদন লাগবে।',
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'appConfig/global');
+  }
+}
+
+export async function createWorkspaceBySuperAdmin(params: {
+  companyName: string;
+  ownerName: string;
+  ownerGoogleEmail: string;
+}): Promise<string> {
+  const current = auth.currentUser;
+  if (!current || !current.email) {
+    throw new Error('সুপার অ্যাডমিন সেশন পাওয়া যায়নি।');
+  }
+
+  const wsId = makeDocId('ws');
+  const cleanCompany = truncateStr(params.companyName, 120);
+  const cleanOwnerName = truncateStr(params.ownerName, 120, 'ISP Owner');
+  const cleanInviteEmail = params.ownerGoogleEmail.trim().toLowerCase();
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'workspaces', wsId), {
+      name: cleanCompany,
+      ownerUid: current.uid,
+      ownerEmail: current.email.toLowerCase(),
+      ownerName: cleanOwnerName,
+      approvalStatus: 'approved',
+      companyName: truncateStr(cleanCompany, 140),
+      companyAddress: 'বাংলাদেশ',
+      companyPhone: '01700-000000',
+      customerCount: 0,
+      paymentCount: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'workspaces', wsId, 'members', current.uid), {
+      uid: current.uid,
+      workspaceId: wsId,
+      inviteId: '',
+      email: current.email.toLowerCase(),
+      fullName: current.displayName || 'Super Admin',
+      role: 'owner',
+      approvalStatus: 'approved',
+      permissions: toFirestorePermissions(ALL_TRUE_PERMISSIONS),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'workspaces', wsId, 'private', 'settings'), {
+      smsApiUrl: '',
+      smsSenderId: '',
+      smsApiKey: '',
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+
+    await seedDefaultPackagesForWorkspace(wsId);
+
+    if (cleanInviteEmail && cleanInviteEmail !== current.email.toLowerCase()) {
+      const invId = makeDocId('inv');
+      await setDoc(doc(db, 'staffInvites', invId), {
+        workspaceId: wsId,
+        workspaceName: truncateStr(cleanCompany, 140),
+        ownerUid: current.uid,
+        email: truncateStr(cleanInviteEmail, 160),
+        fullName: cleanOwnerName,
+        role: 'owner',
+        approvalStatus: 'approved',
+        permissions: toFirestorePermissions(ALL_TRUE_PERMISSIONS),
+        acceptedUid: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    return cleanInviteEmail
+      ? `নতুন ওয়ার্কস্পেস "${cleanCompany}" তৈরি হয়েছে এবং ${cleanInviteEmail} কে মালিক হিসেবে যুক্ত করা হয়েছে।`
+      : `নতুন ওয়ার্কস্পেস "${cleanCompany}" সফলভাবে তৈরি হয়েছে।`;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `workspaces/${wsId}`);
+  }
+}
+
+export async function switchSuperAdminActiveWorkspace(
+  currentUser: UserInfo,
+  targetWorkspaceId: string
+): Promise<{ user: UserInfo; message: string }> {
+  try {
+    const wsSnap = await getDoc(doc(db, 'workspaces', targetWorkspaceId));
+    if (!wsSnap.exists()) {
+      throw new Error('টার্গেট ওয়ার্কস্পেস পাওয়া যায়নি।');
+    }
+    const ws = wsSnap.data();
+    if (ws.approvalStatus !== 'approved') {
+      throw new Error('অঅনুমোদিত ওয়ার্কস্পেসে প্রবেশ করা যাবে না।');
+    }
+    await updateDoc(doc(db, 'users', currentUser.sub), {
+      activeWorkspaceId: targetWorkspaceId,
+      updatedAt: serverTimestamp(),
+    });
+
+    const wsName = String(ws.companyName || ws.name || targetWorkspaceId);
+    return {
+      user: {
+        ...currentUser,
+        workspaceId: targetWorkspaceId,
+        workspaceName: wsName,
+      },
+      message: `${wsName} (WS #${targetWorkspaceId}) ওয়ার্কস্পেসে প্রবেশ করা হয়েছে।`,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${currentUser.sub}`);
+  }
+}
+
+export async function deleteWorkspaceBySuperAdmin(workspaceId: string): Promise<string> {
+  if (workspaceId === HOME_WORKSPACE_ID) {
+    throw new Error('মূল সুপার অ্যাডমিন ওয়ার্কস্পেস মুছে ফেলা যাবে না।');
+  }
+  try {
+    const subcollections = ['customers', 'payments', 'packages', 'members', 'private'];
+    const refsToDelete = [];
+
+    for (const sub of subcollections) {
+      const snap = await getDocs(collection(db, 'workspaces', workspaceId, sub));
+      for (const d of snap.docs) {
+        refsToDelete.push(d.ref);
+      }
+    }
+
+    const invSnap = await getDocs(
+      query(collection(db, 'staffInvites'), where('workspaceId', '==', workspaceId))
+    );
+    for (const d of invSnap.docs) {
+      refsToDelete.push(d.ref);
+    }
+
+    refsToDelete.push(doc(db, 'workspaces', workspaceId));
+
+    // Commit in chunks of 400
+    for (let i = 0; i < refsToDelete.length; i += 400) {
+      const chunk = refsToDelete.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const ref of chunk) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+    }
+
+    return `ওয়ার্কস্পেস (${workspaceId}) ও এর সকল ডেটা স্থায়ীভাবে মুছে ফেলা হয়েছে।`;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `workspaces/${workspaceId}`);
+  }
+}
+
+// BACKUP, RESTORE & DYNAMIC PDF CUSTOMER IMPORT
+export interface BackupSnapshot {
+  version?: string;
+  exported_at?: string;
+  company?: {
+    company_name?: string;
+    company_address?: string;
+    company_phone?: string;
+  };
+  packages: unknown[];
+  customers: unknown[];
+  payments: unknown[];
+}
+
+export async function exportWorkspaceBackup(workspaceId: string): Promise<BackupSnapshot> {
+  try {
+    const [wsSnap, pkgSnap, custSnap, paySnap] = await Promise.all([
+      getDoc(doc(db, 'workspaces', workspaceId)),
+      getDocs(query(collection(db, 'workspaces', workspaceId, 'packages'), limit(200))),
+      getDocs(query(collection(db, 'workspaces', workspaceId, 'customers'), limit(2000))),
+      getDocs(
+        query(collection(db, 'workspaces', workspaceId, 'payments'), orderBy('createdAt', 'desc'), limit(2000))
+      ),
+    ]);
+
+    const ws = wsSnap.exists() ? wsSnap.data() : {};
+    return {
+      version: '2.0-firebase',
+      exported_at: new Date().toISOString(),
+      company: {
+        company_name: String(ws.companyName || ws.name || DEFAULT_COMPANY_NAME),
+        company_address: String(ws.companyAddress || DEFAULT_COMPANY_ADDRESS),
+        company_phone: String(ws.companyPhone || DEFAULT_COMPANY_PHONE),
+      },
+      packages: pkgSnap.docs.map((d) => mapPackageDoc(d.id, d.data())),
+      customers: custSnap.docs.map((d) => mapCustomerDoc(d.id, d.data())),
+      payments: paySnap.docs.map((d) => mapPaymentDoc(d.id, d.data())),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `workspaces/${workspaceId}`);
+  }
+}
+
+export async function restoreWorkspaceBackup(
+  workspaceId: string,
+  snapshot: BackupSnapshot
+): Promise<string> {
+  if (!snapshot || !Array.isArray(snapshot.customers) || !Array.isArray(snapshot.packages) || !Array.isArray(snapshot.payments)) {
+    throw new Error('অবৈধ ব্যাকআপ ফাইল।');
+  }
+
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('অ্যাকাউন্ট সেশন পাওয়া যায়নি।');
+
+  const today = getTodayDhakaYmd();
+
+  try {
+    // 1. Delete existing packages, customers, payments in chunks
+    const deleteRefs = [];
+    for (const sub of ['packages', 'customers', 'payments']) {
+      const snap = await getDocs(collection(db, 'workspaces', workspaceId, sub));
+      for (const d of snap.docs) {
+        deleteRefs.push(d.ref);
+      }
+    }
+    for (let i = 0; i < deleteRefs.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const r of deleteRefs.slice(i, i + 400)) {
+        batch.delete(r);
+      }
+      await batch.commit();
+    }
+
+    // 2. Prepare writes with deterministic mapping from old customer IDs
+    const oldToNewCustomerId = new Map<string, string>();
+    const writes: Array<() => { ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [];
+
+    snapshot.packages.forEach((raw, idx) => {
+      const p = raw as Record<string, unknown>;
+      const pkgId = sanitizeDocId(String(p.id ?? `pkg_${idx + 1}`), `pkg_${idx + 1}`);
+      const name = truncateStr(p.name, 80, `Package-${idx + 1}`);
+      const speedLabel = truncateStr(p.speed_label ?? p.speedLabel ?? p.mikrotik_profile, 80, '');
+      const monthlyPrice = Math.max(1, Number(p.monthly_price ?? p.monthlyPrice ?? 500) || 500);
+      writes.push(() => ({
+        ref: doc(db, 'workspaces', workspaceId, 'packages', pkgId),
+        data: {
+          name,
+          speedLabel,
+          monthlyPrice,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+      }));
+    });
+
+    snapshot.customers.forEach((raw, idx) => {
+      const c = raw as Record<string, unknown>;
+      const oldIdStr = String(c.id ?? c.customer_code ?? idx + 1);
+      const newCustId = sanitizeDocId(`cust_${oldIdStr}`, `cust_${idx + 1}`);
+      oldToNewCustomerId.set(oldIdStr, newCustId);
+
+      const code = truncateStr(c.customer_code ?? c.customerCode, 40, `ISP-${idx + 1}`);
+      writes.push(() => ({
+        ref: doc(db, 'workspaces', workspaceId, 'customers', newCustId),
+        data: {
+          customerCode: code,
+          pppoeUsername: truncateStr(c.pppoe_username ?? c.pppoeUsername, 80, code),
+          pppoePassword: truncateStr(c.pppoe_password ?? c.pppoePassword, 80, '123456'),
+          fullName: truncateStr(c.full_name ?? c.fullName, 120, 'Customer'),
+          mobile: truncateStr(c.mobile, 32, '01700000000'),
+          area: truncateStr(c.area, 80, 'সাধারণ'),
+          address: truncateStr(c.address, 240, ''),
+          packageName: truncateStr(c.package_name ?? c.packageName, 80, '30Mbps-Mac'),
+          monthlyBill: Math.max(0, Number(c.monthly_bill ?? c.monthlyBill ?? 500) || 0),
+          expiryDate: normalizeYmd(c.expiry_date ?? c.expiryDate, today),
+          balance: Number(c.balance ?? 0) || 0,
+          status: c.status === 'disabled' ? 'disabled' : 'active',
+          notes: truncateStr(c.notes, 400, ''),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+      }));
+    });
+
+    let validPaymentsCount = 0;
+    snapshot.payments.forEach((raw, idx) => {
+      const p = raw as Record<string, unknown>;
+      const oldCustId = String(p.customer_id ?? p.customerId ?? '');
+      const mappedCustId = oldToNewCustomerId.get(oldCustId);
+      if (!mappedCustId) return; // payment rule requires customer doc to exist!
+
+      validPaymentsCount += 1;
+      const payId = sanitizeDocId(`pay_${String(p.id ?? idx + 1)}`, `pay_${idx + 1}`);
+      const methodRaw = String(p.method ?? 'Cash');
+      const method = methodRaw === 'bKash' ? 'bKash' : methodRaw === 'Nagad' ? 'Nagad' : 'Cash';
+      writes.push(() => ({
+        ref: doc(db, 'workspaces', workspaceId, 'payments', payId),
+        data: {
+          customerId: mappedCustId,
+          customerCode: truncateStr(p.customer_code ?? p.customerCode, 40, ''),
+          pppoeUsername: truncateStr(p.pppoe_username ?? p.pppoeUsername, 80, ''),
+          fullName: truncateStr(p.full_name ?? p.fullName, 120, ''),
+          amount: Math.max(1, Number(p.amount ?? 1) || 1),
+          method,
+          previousBalance: Number(p.previous_balance ?? p.previousBalance ?? 0) || 0,
+          newBalance: Number(p.new_balance ?? p.newBalance ?? 0) || 0,
+          previousExpiry: normalizeYmd(p.previous_expiry ?? p.previousExpiry, today),
+          newExpiry: normalizeYmd(p.new_expiry ?? p.newExpiry, today),
+          collectedBy: truncateStr(p.collected_by ?? p.collectedBy, 120, 'Admin'),
+          collectedByUid: uid,
+          note: truncateStr(p.note, 240, ''),
+          paidAt: truncateStr(p.paid_at ?? p.paidAt, 25, formatDhakaNowDateTime()),
+          createdAt: serverTimestamp(),
+        },
+      }));
+    });
+
+    for (let i = 0; i < writes.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const mk of writes.slice(i, i + 400)) {
+        const { ref, data } = mk();
+        batch.set(ref, data);
+      }
+      await batch.commit();
+    }
+
+    const companyPatch: Record<string, unknown> = {
+      customerCount: snapshot.customers.length,
+      paymentCount: validPaymentsCount,
+      updatedAt: serverTimestamp(),
+    };
+    if (snapshot.company?.company_name) {
+      companyPatch.name = truncateStr(snapshot.company.company_name, 120, DEFAULT_COMPANY_NAME);
+      companyPatch.companyName = truncateStr(snapshot.company.company_name, 140, DEFAULT_COMPANY_NAME);
+    }
+    if (snapshot.company?.company_address !== undefined) {
+      companyPatch.companyAddress = truncateStr(snapshot.company.company_address, 240, '');
+    }
+    if (snapshot.company?.company_phone !== undefined) {
+      companyPatch.companyPhone = truncateStr(snapshot.company.company_phone, 40, '');
+    }
+    await updateDoc(doc(db, 'workspaces', workspaceId), companyPatch);
+
+    return `ব্যাকআপ থেকে ${snapshot.customers.length} জন গ্রাহক, ${snapshot.packages.length} টি প্যাকেজ ও ${validPaymentsCount} টি পেমেন্ট সফলভাবে রিস্টোর হয়েছে।`;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `workspaces/${workspaceId}`);
+  }
+}
+
+export interface ImportedPdfCustomerInput {
+  customer_code: string;
+  pppoe_username: string;
+  pppoe_password?: string;
+  full_name: string;
+  mobile: string;
+  area?: string;
+  address?: string;
+  package_name?: string;
+  monthly_bill: number;
+  expiry_date: string;
+  balance: number;
+  status?: 'active' | 'disabled';
+  notes?: string;
+}
+
+function deriveAreaFromAddress(address: string, explicitArea?: string): string {
+  const cleanArea = (explicitArea || '').trim();
+  if (cleanArea) return cleanArea;
+  const parts = address
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length > 0) return parts[parts.length - 1];
+  return 'সাধারণ';
+}
+
+function inferSpeedLabel(pkgName: string): string {
+  const match = pkgName.match(/(\d+)\s*mbps/i);
+  return match ? `${match[1]} Mbps` : pkgName.slice(0, 40);
+}
+
+export async function importCustomersBatchToWorkspace(params: {
+  workspaceId: string;
+  customers: ImportedPdfCustomerInput[];
+  mode: 'merge' | 'replace';
+  onProgress?: (completedOps: number, totalOps: number) => void;
+}): Promise<{ importedCount: number; createdPackagesCount: number; message: string }> {
+  const { workspaceId, customers, mode, onProgress } = params;
+  if (!Array.isArray(customers) || customers.length === 0) {
+    throw new Error('PDF থেকে কোনো গ্রাহকের তথ্য পাওয়া যায়নি।');
+  }
+
+  const today = getTodayDhakaYmd();
+  const codeOccurrence = new Map<string, number>();
+
+  const normalizedCustomers = customers.map((item, idx) => {
+    const customerCode = truncateStr(item.customer_code, 40, `PDF-${idx + 1}`);
+    const pppoeUsername = truncateStr(item.pppoe_username, 80, customerCode);
+    const pppoePassword = truncateStr(item.pppoe_password, 80, '123456');
+    const fullName = truncateStr(item.full_name, 120, pppoeUsername || `Customer ${idx + 1}`);
+    const mobile = truncateStr(item.mobile, 32, '01700000000');
+    const address = truncateStr(item.address, 240, '');
+    const area = truncateStr(deriveAreaFromAddress(address, item.area), 80, 'সাধারণ');
+    const packageName = truncateStr(item.package_name, 80, '30Mbps-Mac');
+    const monthlyBill = Math.max(0, Number(item.monthly_bill) || 0);
+    const expiryDate = normalizeYmd(item.expiry_date, today);
+    const balanceNum = Number(item.balance);
+    const balance = Number.isFinite(balanceNum) ? balanceNum : 0;
+    const status: 'active' | 'disabled' = item.status === 'disabled' ? 'disabled' : 'active';
+    const notes = truncateStr(item.notes, 400, '');
+
+    const baseId = sanitizeDocId(`cust_${customerCode}`, `cust_${idx + 1}`).slice(0, 110);
+    const count = (codeOccurrence.get(baseId) || 0) + 1;
+    codeOccurrence.set(baseId, count);
+    const docId = count === 1 ? baseId : `${baseId}_${count}`;
+
+    return {
+      docId,
+      payload: {
+        customerCode,
+        pppoeUsername,
+        pppoePassword,
+        fullName,
+        mobile,
+        area,
+        address,
+        packageName,
+        monthlyBill,
+        expiryDate,
+        balance,
+        status,
+        notes,
+      },
+    };
+  });
+
+  // Collect unique packages detected in PDF
+  const packageMap = new Map<string, { name: string; speedLabel: string; monthlyPrice: number }>();
+  for (const row of normalizedCustomers) {
+    const pkgName = row.payload.packageName;
+    if (!packageMap.has(pkgName)) {
+      packageMap.set(pkgName, {
+        name: pkgName,
+        speedLabel: truncateStr(inferSpeedLabel(pkgName), 80, ''),
+        monthlyPrice: row.payload.monthlyBill > 0 ? row.payload.monthlyBill : 500,
+      });
+    } else {
+      const existing = packageMap.get(pkgName)!;
+      if (existing.monthlyPrice <= 0 && row.payload.monthlyBill > 0) {
+        existing.monthlyPrice = row.payload.monthlyBill;
+      }
+    }
+  }
+
+  try {
+    const [existingPkgSnap, existingCustSnap] = await Promise.all([
+      getDocs(query(collection(db, 'workspaces', workspaceId, 'packages'), limit(200))),
+      getDocs(query(collection(db, 'workspaces', workspaceId, 'customers'), limit(2000))),
+    ]);
+
+    const existingPkgIds = new Set(existingPkgSnap.docs.map((d) => d.id));
+    const existingPkgNames = new Set(
+      existingPkgSnap.docs.map((d) => String(d.data().name || '').trim().toLowerCase())
+    );
+
+    if (mode === 'replace' && existingCustSnap.docs.length > 0) {
+      const deleteDocs = existingCustSnap.docs;
+      for (let i = 0; i < deleteDocs.length; i += 350) {
+        const batch = writeBatch(db);
+        for (const d of deleteDocs.slice(i, i + 350)) {
+          batch.delete(d.ref);
+        }
+        await batch.commit();
+      }
+    }
+
+    const existingCustIds =
+      mode === 'replace' ? new Set<string>() : new Set(existingCustSnap.docs.map((d) => d.id));
+
+    type BatchOp =
+      | { kind: 'set'; ref: ReturnType<typeof doc>; data: Record<string, unknown> }
+      | { kind: 'update'; ref: ReturnType<typeof doc>; data: Record<string, unknown> };
+
+    const ops: BatchOp[] = [];
+    let createdPackagesCount = 0;
+
+    for (const pkg of packageMap.values()) {
+      if (existingPkgNames.has(pkg.name.trim().toLowerCase())) continue;
+      const pkgId = sanitizeDocId(`pkg_${pkg.name}`, 'pkg');
+      const pkgRef = doc(db, 'workspaces', workspaceId, 'packages', pkgId);
+      if (existingPkgIds.has(pkgId)) {
+        ops.push({
+          kind: 'update',
+          ref: pkgRef,
+          data: {
+            name: pkg.name,
+            speedLabel: pkg.speedLabel,
+            monthlyPrice: Math.max(1, pkg.monthlyPrice),
+            updatedAt: serverTimestamp(),
+          },
+        });
+      } else {
+        createdPackagesCount += 1;
+        ops.push({
+          kind: 'set',
+          ref: pkgRef,
+          data: {
+            name: pkg.name,
+            speedLabel: pkg.speedLabel,
+            monthlyPrice: Math.max(1, pkg.monthlyPrice),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+      }
+    }
+
+    let finalTotalCustomers = existingCustIds.size;
+    for (const item of normalizedCustomers) {
+      const custRef = doc(db, 'workspaces', workspaceId, 'customers', item.docId);
+      if (existingCustIds.has(item.docId)) {
+        ops.push({
+          kind: 'update',
+          ref: custRef,
+          data: {
+            ...item.payload,
+            updatedAt: serverTimestamp(),
+          },
+        });
+      } else {
+        finalTotalCustomers += 1;
+        existingCustIds.add(item.docId);
+        ops.push({
+          kind: 'set',
+          ref: custRef,
+          data: {
+            ...item.payload,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+      }
+    }
+
+    const totalOps = ops.length + 1;
+    let doneOps = 0;
+    const CHUNK_SIZE = 350;
+
+    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+      const chunk = ops.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const op of chunk) {
+        if (op.kind === 'set') {
+          batch.set(op.ref, op.data);
+        } else {
+          batch.update(op.ref, op.data);
+        }
+      }
+      await batch.commit();
+      doneOps += chunk.length;
+      onProgress?.(doneOps, totalOps);
+    }
+
+    await updateDoc(doc(db, 'workspaces', workspaceId), {
+      customerCount: mode === 'replace' ? normalizedCustomers.length : finalTotalCustomers,
+      updatedAt: serverTimestamp(),
+    });
+    onProgress?.(totalOps, totalOps);
+
+    return {
+      importedCount: normalizedCustomers.length,
+      createdPackagesCount,
+      message: `PDF থেকে ${normalizedCustomers.length} জন গ্রাহক${
+        createdPackagesCount > 0 ? ` এবং ${createdPackagesCount}টি নতুন প্যাকেজ` : ''
+      } সরাসরি Firebase-এ সংরক্ষণ করা হয়েছে।`,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `workspaces/${workspaceId}/customers`);
+  }
+}

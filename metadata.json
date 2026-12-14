@@ -1,0 +1,8 @@
+{
+  "name": "NetBill Pro — ISP Billing & MikroTik Manager",
+  "description": "Production-ready Bengali ISP billing, due tracking, printable report, and MikroTik RouterOS PPPoE automation platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

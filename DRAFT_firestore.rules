@@ -1,0 +1,715 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Boot connectivity check document
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // 2. Hardened global primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true && request.auth.token.email is string;
+    }
+
+    function isSuperAdmin() {
+      return isVerifiedUser() && request.auth.token.email.lower() == 'bigheart.arif2@gmail.com';
+    }
+
+    function isValidDateYmd(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidPermissions(p) {
+      return p is map
+        && p.keys().hasAll([
+          'view_dashboard_summary',
+          'view_customers',
+          'view_payments',
+          'view_reports',
+          'collect_bill',
+          'add_customer',
+          'edit_customer',
+          'delete_customer'
+        ])
+        && p.keys().hasOnly([
+          'view_dashboard_summary',
+          'view_customers',
+          'view_payments',
+          'view_reports',
+          'collect_bill',
+          'add_customer',
+          'edit_customer',
+          'delete_customer'
+        ])
+        && p.view_dashboard_summary is bool
+        && p.view_customers is bool
+        && p.view_payments is bool
+        && p.view_reports is bool
+        && p.collect_bill is bool
+        && p.add_customer is bool
+        && p.edit_customer is bool
+        && p.delete_customer is bool;
+    }
+
+    // 3. Entity validation blueprints (strict key + type + size checks)
+    function isValidAppConfig(data) {
+      return data.keys().hasAll(['autoApproveWorkspaces', 'updatedAt'])
+        && data.keys().hasOnly(['autoApproveWorkspaces', 'updatedAt'])
+        && data.autoApproveWorkspaces is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'fullName', 'activeWorkspaceId', 'roleHint', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'fullName', 'activeWorkspaceId', 'roleHint', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() <= 160
+        && data.fullName is string && data.fullName.size() <= 120
+        && isValidId(data.activeWorkspaceId)
+        && data.roleHint in ['super_admin', 'owner', 'staff']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspace(data) {
+      return data.keys().hasAll([
+          'name',
+          'ownerUid',
+          'ownerEmail',
+          'ownerName',
+          'approvalStatus',
+          'companyName',
+          'companyAddress',
+          'companyPhone',
+          'customerCount',
+          'paymentCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name',
+          'ownerUid',
+          'ownerEmail',
+          'ownerName',
+          'approvalStatus',
+          'companyName',
+          'companyAddress',
+          'companyPhone',
+          'customerCount',
+          'paymentCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isValidId(data.ownerUid)
+        && data.ownerEmail is string && data.ownerEmail.size() <= 160
+        && data.ownerName is string && data.ownerName.size() <= 120
+        && data.approvalStatus in ['pending', 'approved', 'rejected', 'suspended']
+        && data.companyName is string && data.companyName.size() <= 140
+        && data.companyAddress is string && data.companyAddress.size() <= 240
+        && data.companyPhone is string && data.companyPhone.size() <= 40
+        && data.customerCount is number && data.customerCount >= 0
+        && data.paymentCount is number && data.paymentCount >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateSettings(data) {
+      return data.keys().hasAll(['smsApiUrl', 'smsSenderId', 'smsApiKey', 'updatedAt'])
+        && data.keys().hasOnly(['smsApiUrl', 'smsSenderId', 'smsApiKey', 'updatedAt'])
+        && data.smsApiUrl is string && data.smsApiUrl.size() <= 300
+        && data.smsSenderId is string && data.smsSenderId.size() <= 60
+        && data.smsApiKey is string && data.smsApiKey.size() <= 160
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceMember(data) {
+      return data.keys().hasAll([
+          'uid',
+          'workspaceId',
+          'inviteId',
+          'email',
+          'fullName',
+          'role',
+          'approvalStatus',
+          'permissions',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'workspaceId',
+          'inviteId',
+          'email',
+          'fullName',
+          'role',
+          'approvalStatus',
+          'permissions',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && isValidId(data.workspaceId)
+        && data.inviteId is string && data.inviteId.size() <= 128
+        && data.email is string && data.email.size() <= 160
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.role in ['owner', 'staff']
+        && data.approvalStatus in ['approved', 'suspended']
+        && isValidPermissions(data.permissions)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffInvite(data) {
+      return data.keys().hasAll([
+          'workspaceId',
+          'workspaceName',
+          'ownerUid',
+          'email',
+          'fullName',
+          'role',
+          'approvalStatus',
+          'permissions',
+          'acceptedUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId',
+          'workspaceName',
+          'ownerUid',
+          'email',
+          'fullName',
+          'role',
+          'approvalStatus',
+          'permissions',
+          'acceptedUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.workspaceId)
+        && data.workspaceName is string && data.workspaceName.size() <= 140
+        && isValidId(data.ownerUid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.role in ['owner', 'staff']
+        && data.approvalStatus in ['approved', 'suspended']
+        && isValidPermissions(data.permissions)
+        && data.acceptedUid is string && data.acceptedUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPackage(data) {
+      return data.keys().hasAll(['name', 'speedLabel', 'monthlyPrice', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'speedLabel', 'monthlyPrice', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.speedLabel is string && data.speedLabel.size() <= 80
+        && data.monthlyPrice is number && data.monthlyPrice > 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(data) {
+      return data.keys().hasAll([
+          'customerCode',
+          'pppoeUsername',
+          'pppoePassword',
+          'fullName',
+          'mobile',
+          'area',
+          'address',
+          'packageName',
+          'monthlyBill',
+          'expiryDate',
+          'balance',
+          'status',
+          'notes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'customerCode',
+          'pppoeUsername',
+          'pppoePassword',
+          'fullName',
+          'mobile',
+          'area',
+          'address',
+          'packageName',
+          'monthlyBill',
+          'expiryDate',
+          'balance',
+          'status',
+          'notes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.customerCode is string && data.customerCode.size() >= 1 && data.customerCode.size() <= 40
+        && data.pppoeUsername is string && data.pppoeUsername.size() >= 1 && data.pppoeUsername.size() <= 80
+        && data.pppoePassword is string && data.pppoePassword.size() <= 80
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.mobile is string && data.mobile.size() >= 1 && data.mobile.size() <= 32
+        && data.area is string && data.area.size() >= 1 && data.area.size() <= 80
+        && data.address is string && data.address.size() <= 240
+        && data.packageName is string && data.packageName.size() >= 1 && data.packageName.size() <= 80
+        && data.monthlyBill is number && data.monthlyBill >= 0
+        && isValidDateYmd(data.expiryDate)
+        && data.balance is number
+        && data.status in ['active', 'disabled']
+        && data.notes is string && data.notes.size() <= 400
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll([
+          'customerId',
+          'customerCode',
+          'pppoeUsername',
+          'fullName',
+          'amount',
+          'method',
+          'previousBalance',
+          'newBalance',
+          'previousExpiry',
+          'newExpiry',
+          'collectedBy',
+          'collectedByUid',
+          'note',
+          'paidAt',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'customerId',
+          'customerCode',
+          'pppoeUsername',
+          'fullName',
+          'amount',
+          'method',
+          'previousBalance',
+          'newBalance',
+          'previousExpiry',
+          'newExpiry',
+          'collectedBy',
+          'collectedByUid',
+          'note',
+          'paidAt',
+          'createdAt'
+        ])
+        && isValidId(data.customerId)
+        && data.customerCode is string && data.customerCode.size() <= 40
+        && data.pppoeUsername is string && data.pppoeUsername.size() <= 80
+        && data.fullName is string && data.fullName.size() <= 120
+        && data.amount is number && data.amount > 0
+        && data.method in ['Cash', 'bKash', 'Nagad']
+        && data.previousBalance is number
+        && data.newBalance is number
+        && isValidDateYmd(data.previousExpiry)
+        && isValidDateYmd(data.newExpiry)
+        && data.collectedBy is string && data.collectedBy.size() <= 120
+        && isValidId(data.collectedByUid)
+        && data.note is string && data.note.size() <= 240
+        && data.paidAt is string && data.paidAt.size() <= 25
+        && data.createdAt is timestamp;
+    }
+
+    // 4. Master-gate relational helpers
+    function workspaceExists(wsId) {
+      return exists(/databases/$(database)/documents/workspaces/$(wsId));
+    }
+
+    function workspaceDoc(wsId) {
+      return get(/databases/$(database)/documents/workspaces/$(wsId)).data;
+    }
+
+    function isWorkspaceApproved(wsId) {
+      return workspaceExists(wsId) && workspaceDoc(wsId).approvalStatus == 'approved';
+    }
+
+    function memberExists(wsId) {
+      return exists(/databases/$(database)/documents/workspaces/$(wsId)/members/$(request.auth.uid));
+    }
+
+    function memberDoc(wsId) {
+      return get(/databases/$(database)/documents/workspaces/$(wsId)/members/$(request.auth.uid)).data;
+    }
+
+    function isApprovedMember(wsId) {
+      return isVerifiedUser()
+        && isWorkspaceApproved(wsId)
+        && memberExists(wsId)
+        && memberDoc(wsId).approvalStatus == 'approved';
+    }
+
+    function isWorkspaceOwner(wsId) {
+      return isVerifiedUser()
+        && workspaceExists(wsId)
+        && (
+          workspaceDoc(wsId).ownerUid == request.auth.uid
+          || (isWorkspaceApproved(wsId) && memberExists(wsId) && memberDoc(wsId).approvalStatus == 'approved' && memberDoc(wsId).role == 'owner')
+        );
+    }
+
+    function hasWorkspacePerm(wsId, permKey) {
+      return isSuperAdmin()
+        || (isApprovedMember(wsId) && (memberDoc(wsId).role == 'owner' || memberDoc(wsId).permissions[permKey] == true));
+    }
+
+    function isAutoApproveEnabled() {
+      return !exists(/databases/$(database)/documents/appConfig/global)
+        || get(/databases/$(database)/documents/appConfig/global).data.autoApproveWorkspaces == true;
+    }
+
+    // 5. Collection rules
+    match /appConfig/{docId} {
+      allow get: if isVerifiedUser() && isValidId(docId);
+      allow create, update: if isSuperAdmin()
+        && isValidId(docId)
+        && docId == 'global'
+        && isValidAppConfig(incoming())
+        && incoming().updatedAt == request.time;
+    }
+
+    match /users/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) && (request.auth.uid == uid || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && uid == request.auth.uid
+        && isValidUserProfile(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().email == request.auth.token.email.lower()
+        && (incoming().roleHint != 'super_admin' || isSuperAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(uid)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['activeWorkspaceId', 'fullName', 'roleHint', 'updatedAt']))
+          || (
+            request.auth.uid == uid
+            && incoming().roleHint == existing().roleHint
+            && incoming().diff(existing()).affectedKeys().hasOnly(['activeWorkspaceId', 'fullName', 'updatedAt'])
+          )
+        );
+    }
+
+    match /staffInvites/{inviteId} {
+      allow get: if isVerifiedUser()
+        && isValidId(inviteId)
+        && (isSuperAdmin() || existing().email == request.auth.token.email.lower() || existing().ownerUid == request.auth.uid || isWorkspaceOwner(existing().workspaceId));
+      allow list: if isVerifiedUser()
+        && (isSuperAdmin() || existing().email == request.auth.token.email.lower() || existing().ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(inviteId)
+        && isValidStaffInvite(incoming())
+        && (isSuperAdmin() || isWorkspaceOwner(incoming().workspaceId))
+        && incoming().acceptedUid == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(inviteId)
+        && isValidStaffInvite(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            (isSuperAdmin() || isWorkspaceOwner(existing().workspaceId))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'approvalStatus', 'permissions', 'fullName', 'workspaceName', 'updatedAt'])
+          )
+          || (
+            existing().email == request.auth.token.email.lower()
+            && existing().acceptedUid == ''
+            && incoming().acceptedUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['acceptedUid', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(inviteId)
+        && (isSuperAdmin() || isWorkspaceOwner(existing().workspaceId));
+    }
+
+    match /workspaces/{workspaceId} {
+      allow get: if isVerifiedUser()
+        && isValidId(workspaceId)
+        && (isSuperAdmin() || existing().ownerUid == request.auth.uid || isApprovedMember(workspaceId));
+      allow list: if isVerifiedUser()
+        && (isSuperAdmin() || existing().ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(workspaceId)
+        && isValidWorkspace(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().ownerEmail == request.auth.token.email.lower()
+        && incoming().customerCount == 0
+        && incoming().paymentCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isSuperAdmin() && incoming().approvalStatus == 'approved')
+          || (isAutoApproveEnabled() && incoming().approvalStatus == 'approved')
+          || (!isAutoApproveEnabled() && incoming().approvalStatus == 'pending')
+        )
+        && existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid));
+      allow update: if isVerifiedUser()
+        && isValidId(workspaceId)
+        && isValidWorkspace(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().ownerEmail == existing().ownerEmail
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isSuperAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'approvalStatus',
+              'name',
+              'companyName',
+              'companyAddress',
+              'companyPhone',
+              'customerCount',
+              'paymentCount',
+              'updatedAt'
+            ])
+          )
+          || (
+            isWorkspaceOwner(workspaceId)
+            && incoming().approvalStatus == existing().approvalStatus
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'companyName',
+              'companyAddress',
+              'companyPhone',
+              'customerCount',
+              'paymentCount',
+              'updatedAt'
+            ])
+          )
+          || (
+            (hasWorkspacePerm(workspaceId, 'collect_bill') || hasWorkspacePerm(workspaceId, 'add_customer') || hasWorkspacePerm(workspaceId, 'delete_customer'))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['customerCount', 'paymentCount', 'updatedAt'])
+          )
+        );
+      allow delete: if isSuperAdmin() && isValidId(workspaceId);
+
+      match /private/{docId} {
+        allow get: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(docId)
+          && (isSuperAdmin() || isWorkspaceOwner(workspaceId));
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(docId)
+          && docId == 'settings'
+          && isValidPrivateSettings(incoming())
+          && incoming().updatedAt == request.time
+          && (
+            isSuperAdmin()
+            || isWorkspaceOwner(workspaceId)
+            || (
+              existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId))
+              && getAfter(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid == request.auth.uid
+            )
+          );
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(docId)
+          && docId == 'settings'
+          && isValidPrivateSettings(incoming())
+          && incoming().updatedAt == request.time
+          && (isSuperAdmin() || isWorkspaceOwner(workspaceId))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['smsApiUrl', 'smsSenderId', 'smsApiKey', 'updatedAt']);
+      }
+
+      match /members/{memberId} {
+        allow get: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(memberId)
+          && (isSuperAdmin() || isWorkspaceOwner(workspaceId) || memberId == request.auth.uid);
+        allow list: if isVerifiedUser()
+          && (isSuperAdmin() || isWorkspaceOwner(workspaceId) || existing().uid == request.auth.uid);
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(memberId)
+          && isValidWorkspaceMember(incoming())
+          && memberId == request.auth.uid
+          && incoming().uid == request.auth.uid
+          && incoming().workspaceId == workspaceId
+          && incoming().email == request.auth.token.email.lower()
+          && incoming().approvalStatus == 'approved'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            (
+              incoming().role == 'owner'
+              && incoming().inviteId == ''
+              && (
+                isSuperAdmin()
+                || (
+                  existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId))
+                  && getAfter(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid == request.auth.uid
+                )
+              )
+            )
+            || (
+              isValidId(incoming().inviteId)
+              && exists(/databases/$(database)/documents/staffInvites/$(incoming().inviteId))
+              && get(/databases/$(database)/documents/staffInvites/$(incoming().inviteId)).data.workspaceId == workspaceId
+              && get(/databases/$(database)/documents/staffInvites/$(incoming().inviteId)).data.email == request.auth.token.email.lower()
+              && get(/databases/$(database)/documents/staffInvites/$(incoming().inviteId)).data.approvalStatus == 'approved'
+              && incoming().role == get(/databases/$(database)/documents/staffInvites/$(incoming().inviteId)).data.role
+              && incoming().permissions == get(/databases/$(database)/documents/staffInvites/$(incoming().inviteId)).data.permissions
+            )
+          );
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(memberId)
+          && isValidWorkspaceMember(incoming())
+          && incoming().uid == existing().uid
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().inviteId == existing().inviteId
+          && incoming().email == existing().email
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (isSuperAdmin() || isWorkspaceOwner(workspaceId))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'approvalStatus', 'permissions', 'fullName', 'updatedAt']);
+        allow delete: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(memberId)
+          && (isSuperAdmin() || isWorkspaceOwner(workspaceId))
+          && workspaceExists(workspaceId)
+          && memberId != workspaceDoc(workspaceId).ownerUid;
+      }
+
+      match /packages/{packageId} {
+        allow get: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(packageId)
+          && (isSuperAdmin() || isApprovedMember(workspaceId));
+        allow list: if isVerifiedUser()
+          && (isSuperAdmin() || isApprovedMember(workspaceId));
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(packageId)
+          && isValidPackage(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)));
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(packageId)
+          && isValidPackage(incoming())
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'speedLabel', 'monthlyPrice', 'updatedAt']);
+        allow delete: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(packageId)
+          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)));
+      }
+
+      match /customers/{customerId} {
+        allow get: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(customerId)
+          && (hasWorkspacePerm(workspaceId, 'view_customers') || hasWorkspacePerm(workspaceId, 'view_reports'));
+        allow list: if isVerifiedUser()
+          && (hasWorkspacePerm(workspaceId, 'view_customers') || hasWorkspacePerm(workspaceId, 'view_reports'));
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(customerId)
+          && isValidCustomer(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasWorkspacePerm(workspaceId, 'add_customer');
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(customerId)
+          && isValidCustomer(incoming())
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (
+              hasWorkspacePerm(workspaceId, 'edit_customer')
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'customerCode',
+                'pppoeUsername',
+                'pppoePassword',
+                'fullName',
+                'mobile',
+                'area',
+                'address',
+                'packageName',
+                'monthlyBill',
+                'expiryDate',
+                'balance',
+                'status',
+                'notes',
+                'updatedAt'
+              ])
+            )
+            || (
+              hasWorkspacePerm(workspaceId, 'collect_bill')
+              && incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'expiryDate', 'status', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(customerId)
+          && hasWorkspacePerm(workspaceId, 'delete_customer');
+      }
+
+      match /payments/{paymentId} {
+        allow get: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(paymentId)
+          && (hasWorkspacePerm(workspaceId, 'view_payments') || hasWorkspacePerm(workspaceId, 'collect_bill') || hasWorkspacePerm(workspaceId, 'view_reports'));
+        allow list: if isVerifiedUser()
+          && (hasWorkspacePerm(workspaceId, 'view_payments') || hasWorkspacePerm(workspaceId, 'collect_bill') || hasWorkspacePerm(workspaceId, 'view_reports'));
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(paymentId)
+          && isValidPayment(incoming())
+          && incoming().collectedByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/workspaces/$(workspaceId)/customers/$(incoming().customerId))
+          && hasWorkspacePerm(workspaceId, 'collect_bill');
+        allow delete: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(paymentId)
+          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)));
+      }
+    }
+  }
+}
