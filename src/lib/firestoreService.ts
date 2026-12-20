@@ -1,6 +1,7 @@
 import type { User } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -17,6 +18,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import type {
+  AreaItem,
   Customer,
   CustomerCounts,
   DashboardData,
@@ -178,7 +180,11 @@ function mapCustomerDoc(id: string, data: Record<string, unknown>): Customer {
   };
 }
 
-function mapPackageDoc(id: string, data: Record<string, unknown>): PackageItem {
+function mapPackageDoc(
+  id: string,
+  data: Record<string, unknown>,
+  source: 'default' | 'workspace' = 'workspace'
+): PackageItem {
   const speed = String(data.speedLabel ?? '');
   return {
     id,
@@ -186,6 +192,7 @@ function mapPackageDoc(id: string, data: Record<string, unknown>): PackageItem {
     mikrotik_profile: speed || String(data.name ?? ''),
     speed_label: speed,
     monthly_price: Number(data.monthlyPrice ?? 0),
+    source,
   };
 }
 
@@ -809,7 +816,10 @@ export interface WorkspaceSnapshotData {
   dashboard: DashboardData;
   allCustomers: Customer[];
   counts: CustomerCounts;
+  defaultPackages: PackageItem[];
   packages: PackageItem[];
+  defaultAreas: AreaItem[];
+  workspaceAreas: AreaItem[];
   allPayments: Payment[];
 }
 
@@ -858,6 +868,12 @@ export async function fetchWorkspaceSnapshot(
     }
   }
 
+  const [defaultPackages, defaultAreas, workspaceAreas] = await Promise.all([
+    fetchDefaultPackages(),
+    fetchDefaultAreas(),
+    fetchWorkspaceAreas(workspaceId),
+  ]);
+
   let allPayments: Payment[] = [];
   if (can('view_payments')) {
     const payPath = `workspaces/${workspaceId}/payments`;
@@ -884,10 +900,16 @@ export async function fetchWorkspaceSnapshot(
     .slice(0, 15);
 
   const areasSet = new Set<string>();
+  for (const a of defaultAreas) {
+    if (a.name.trim()) areasSet.add(a.name.trim());
+  }
+  for (const a of workspaceAreas) {
+    if (a.name.trim()) areasSet.add(a.name.trim());
+  }
   for (const c of allCustomers) {
     if (c.area.trim()) areasSet.add(c.area.trim());
   }
-  const areas = Array.from(areasSet).sort((a, b) => a.localeCompare(b));
+  const areas = Array.from(areasSet).sort((a, b) => a.localeCompare(b, 'bn'));
 
   const summaryHidden = !can('view_dashboard_summary');
 
@@ -914,7 +936,10 @@ export async function fetchWorkspaceSnapshot(
     },
     allCustomers,
     counts,
+    defaultPackages,
     packages,
+    defaultAreas,
+    workspaceAreas,
     allPayments,
   };
 }
@@ -1251,20 +1276,120 @@ export async function saveWorkspaceSettings(
   }
 }
 
-export async function addWorkspacePackage(
-  workspaceId: string,
-  pkg: { name: string; speed_label: string; monthly_price: number }
-): Promise<void> {
-  const pkgId = makeDocId('pkg');
-  const pkgPath = `workspaces/${workspaceId}/packages/${pkgId}`;
+export async function fetchDefaultPackages(): Promise<PackageItem[]> {
   try {
-    await setDoc(doc(db, 'workspaces', workspaceId, 'packages', pkgId), {
-      name: truncateStr(pkg.name, 80),
-      speedLabel: truncateStr(pkg.speed_label, 80, ''),
-      monthlyPrice: Math.max(1, Number(pkg.monthly_price) || 1),
+    const snap = await getDocs(query(collection(db, 'defaultPackages'), limit(200)));
+    return snap.docs
+      .map((d) => mapPackageDoc(d.id, d.data(), 'default'))
+      .filter((p) => p.name.trim().length > 0)
+      .sort((a, b) => a.monthly_price - b.monthly_price || a.name.localeCompare(b.name, 'bn'));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'defaultPackages');
+  }
+}
+
+export async function addDefaultPackageBySuperAdmin(pkg: {
+  name: string;
+  speed_label: string;
+  monthly_price: number;
+}): Promise<PackageItem> {
+  const cleanName = truncateStr(pkg.name, 80);
+  if (!cleanName) {
+    throw new Error('অনুগ্রহ করে প্যাকেজের নাম লিখুন।');
+  }
+  const existing = await fetchDefaultPackages();
+  const duplicate = existing.find((p) => p.name.toLowerCase() === cleanName.toLowerCase());
+  if (duplicate) {
+    return duplicate;
+  }
+  const pkgId = makeDocId('pkg');
+  const speedLabel = truncateStr(pkg.speed_label, 80, '');
+  const monthlyPrice = Math.max(1, Number(pkg.monthly_price) || 1);
+  const pkgPath = `defaultPackages/${pkgId}`;
+  try {
+    await setDoc(doc(db, 'defaultPackages', pkgId), {
+      name: cleanName,
+      speedLabel,
+      monthlyPrice,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    return {
+      id: pkgId,
+      name: cleanName,
+      mikrotik_profile: speedLabel || cleanName,
+      speed_label: speedLabel,
+      monthly_price: monthlyPrice,
+      source: 'default',
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, pkgPath);
+  }
+}
+
+export async function deleteDefaultPackageBySuperAdmin(pkgId: string): Promise<void> {
+  const pkgPath = `defaultPackages/${pkgId}`;
+  try {
+    await deleteDoc(doc(db, 'defaultPackages', pkgId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, pkgPath);
+  }
+}
+
+export async function fetchWorkspacePackages(workspaceId: string): Promise<PackageItem[]> {
+  const pkgPath = `workspaces/${workspaceId}/packages`;
+  try {
+    const snap = await getDocs(query(collection(db, 'workspaces', workspaceId, 'packages'), limit(200)));
+    return snap.docs
+      .map((d) => mapPackageDoc(d.id, d.data(), 'workspace'))
+      .filter((p) => p.name.trim().length > 0)
+      .sort((a, b) => a.monthly_price - b.monthly_price || a.name.localeCompare(b.name, 'bn'));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, pkgPath);
+  }
+}
+
+export async function addWorkspacePackage(
+  workspaceId: string,
+  pkg: { name: string; speed_label: string; monthly_price: number }
+): Promise<PackageItem> {
+  const cleanName = truncateStr(pkg.name, 80);
+  if (!cleanName) {
+    throw new Error('অনুগ্রহ করে প্যাকেজের নাম লিখুন।');
+  }
+  const [defaultPackages, workspacePackages] = await Promise.all([
+    fetchDefaultPackages(),
+    fetchWorkspacePackages(workspaceId),
+  ]);
+  const existingDefault = defaultPackages.find((p) => p.name.toLowerCase() === cleanName.toLowerCase());
+  if (existingDefault) {
+    return existingDefault;
+  }
+  const existingCustom = workspacePackages.find((p) => p.name.toLowerCase() === cleanName.toLowerCase());
+  if (existingCustom) {
+    return existingCustom;
+  }
+
+  const pkgId = makeDocId('pkg');
+  const speedLabel = truncateStr(pkg.speed_label, 80, '');
+  const monthlyPrice = Math.max(1, Number(pkg.monthly_price) || 1);
+  const pkgPath = `workspaces/${workspaceId}/packages/${pkgId}`;
+  try {
+    await setDoc(doc(db, 'workspaces', workspaceId, 'packages', pkgId), {
+      name: cleanName,
+      speedLabel,
+      monthlyPrice,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      id: pkgId,
+      name: cleanName,
+      mikrotik_profile: speedLabel || cleanName,
+      speed_label: speedLabel,
+      monthly_price: monthlyPrice,
+      source: 'workspace',
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, pkgPath);
   }
@@ -1273,10 +1398,119 @@ export async function addWorkspacePackage(
 export async function deleteWorkspacePackage(workspaceId: string, pkgId: string): Promise<void> {
   const pkgPath = `workspaces/${workspaceId}/packages/${pkgId}`;
   try {
-    const { deleteDoc } = await import('firebase/firestore');
     await deleteDoc(doc(db, 'workspaces', workspaceId, 'packages', pkgId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, pkgPath);
+  }
+}
+
+function mapAreaDoc(
+  id: string,
+  data: Record<string, unknown>,
+  source: 'default' | 'workspace'
+): AreaItem {
+  return {
+    id,
+    name: String(data.name ?? '').trim(),
+    source,
+  };
+}
+
+export async function fetchDefaultAreas(): Promise<AreaItem[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'defaultAreas'), limit(200)));
+    return snap.docs
+      .map((d) => mapAreaDoc(d.id, d.data(), 'default'))
+      .filter((a) => a.name.length > 0)
+      .sort((a, b) => a.name.localeCompare(b.name, 'bn'));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'defaultAreas');
+  }
+}
+
+export async function fetchWorkspaceAreas(workspaceId: string): Promise<AreaItem[]> {
+  const areasPath = `workspaces/${workspaceId}/areas`;
+  try {
+    const snap = await getDocs(query(collection(db, 'workspaces', workspaceId, 'areas'), limit(200)));
+    return snap.docs
+      .map((d) => mapAreaDoc(d.id, d.data(), 'workspace'))
+      .filter((a) => a.name.length > 0)
+      .sort((a, b) => a.name.localeCompare(b.name, 'bn'));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, areasPath);
+  }
+}
+
+export async function addDefaultAreaBySuperAdmin(name: string): Promise<AreaItem> {
+  const cleanName = truncateStr(name, 80);
+  if (!cleanName) {
+    throw new Error('অনুগ্রহ করে এলাকার নাম লিখুন।');
+  }
+  const existing = await fetchDefaultAreas();
+  const duplicate = existing.find((a) => a.name.toLowerCase() === cleanName.toLowerCase());
+  if (duplicate) {
+    return duplicate;
+  }
+  const areaId = makeDocId('area');
+  const areaPath = `defaultAreas/${areaId}`;
+  try {
+    await setDoc(doc(db, 'defaultAreas', areaId), {
+      name: cleanName,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return { id: areaId, name: cleanName, source: 'default' };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, areaPath);
+  }
+}
+
+export async function deleteDefaultAreaBySuperAdmin(areaId: string): Promise<void> {
+  const areaPath = `defaultAreas/${areaId}`;
+  try {
+    await deleteDoc(doc(db, 'defaultAreas', areaId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, areaPath);
+  }
+}
+
+export async function addWorkspaceArea(workspaceId: string, name: string): Promise<AreaItem> {
+  const cleanName = truncateStr(name, 80);
+  if (!cleanName) {
+    throw new Error('অনুগ্রহ করে এলাকার নাম লিখুন।');
+  }
+  const [defaultAreas, workspaceAreas] = await Promise.all([
+    fetchDefaultAreas(),
+    fetchWorkspaceAreas(workspaceId),
+  ]);
+  const existingDefault = defaultAreas.find((a) => a.name.toLowerCase() === cleanName.toLowerCase());
+  if (existingDefault) {
+    return existingDefault;
+  }
+  const existingCustom = workspaceAreas.find((a) => a.name.toLowerCase() === cleanName.toLowerCase());
+  if (existingCustom) {
+    return existingCustom;
+  }
+  const areaId = makeDocId('area');
+  const areaPath = `workspaces/${workspaceId}/areas/${areaId}`;
+  try {
+    await setDoc(doc(db, 'workspaces', workspaceId, 'areas', areaId), {
+      name: cleanName,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return { id: areaId, name: cleanName, source: 'workspace' };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, areaPath);
+  }
+}
+
+export async function deleteWorkspaceArea(workspaceId: string, areaId: string): Promise<void> {
+  const areaPath = `workspaces/${workspaceId}/areas/${areaId}`;
+  try {
+    await deleteDoc(doc(db, 'workspaces', workspaceId, 'areas', areaId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, areaPath);
   }
 }
 
@@ -1757,7 +1991,7 @@ export async function deleteWorkspaceBySuperAdmin(workspaceId: string): Promise<
     throw new Error('মূল সুপার অ্যাডমিন ওয়ার্কস্পেস মুছে ফেলা যাবে না।');
   }
   try {
-    const subcollections = ['customers', 'payments', 'packages', 'members', 'invites', 'private'];
+    const subcollections = ['customers', 'payments', 'packages', 'areas', 'members', 'invites', 'private'];
     const refsToDelete = [];
 
     for (const sub of subcollections) {
@@ -1997,105 +2231,121 @@ export interface ImportedPdfCustomerInput {
   notes?: string;
 }
 
-function deriveAreaFromAddress(address: string, explicitArea?: string): string {
-  const cleanArea = (explicitArea || '').trim();
-  if (cleanArea) return cleanArea;
-  const parts = address
-    .split(',')
-    .map((p) => p.trim())
-    .filter(Boolean);
-  if (parts.length > 0) return parts[parts.length - 1];
-  return 'সাধারণ';
-}
-
-function inferSpeedLabel(pkgName: string): string {
-  const match = pkgName.match(/(\d+)\s*mbps/i);
-  return match ? `${match[1]} Mbps` : pkgName.slice(0, 40);
-}
-
 export async function importCustomersBatchToWorkspace(params: {
   workspaceId: string;
   customers: ImportedPdfCustomerInput[];
   mode: 'merge' | 'replace';
+  defaultArea?: string;
+  forceDefaultArea?: boolean;
+  defaultPackageName?: string;
+  forceDefaultPackage?: boolean;
   onProgress?: (completedOps: number, totalOps: number) => void;
 }): Promise<{ importedCount: number; createdPackagesCount: number; message: string }> {
-  const { workspaceId, customers, mode, onProgress } = params;
+  const {
+    workspaceId,
+    customers,
+    mode,
+    defaultArea,
+    forceDefaultArea,
+    defaultPackageName,
+    forceDefaultPackage,
+    onProgress,
+  } = params;
   if (!Array.isArray(customers) || customers.length === 0) {
-    throw new Error('PDF থেকে কোনো গ্রাহকের তথ্য পাওয়া যায়নি।');
+    throw new Error('ফাইল থেকে কোনো গ্রাহকের তথ্য পাওয়া যায়নি।');
   }
 
   const today = getTodayDhakaYmd();
   const codeOccurrence = new Map<string, number>();
-
-  const normalizedCustomers = customers.map((item, idx) => {
-    const customerCode = truncateStr(item.customer_code, 40, `PDF-${idx + 1}`);
-    const pppoeUsername = truncateStr(item.pppoe_username, 80, customerCode);
-    const pppoePassword = truncateStr(item.pppoe_password, 80, '123456');
-    const fullName = truncateStr(item.full_name, 120, pppoeUsername || `Customer ${idx + 1}`);
-    const mobile = truncateStr(item.mobile, 32, '01700000000');
-    const address = truncateStr(item.address, 240, '');
-    const area = truncateStr(deriveAreaFromAddress(address, item.area), 80, 'সাধারণ');
-    const packageName = truncateStr(item.package_name, 80, '30Mbps-Mac');
-    const monthlyBill = Math.max(0, Number(item.monthly_bill) || 0);
-    const expiryDate = normalizeYmd(item.expiry_date, today);
-    const balanceNum = Number(item.balance);
-    const balance = Number.isFinite(balanceNum) ? balanceNum : 0;
-    const status: 'active' | 'disabled' = item.status === 'disabled' ? 'disabled' : 'active';
-    const notes = truncateStr(item.notes, 400, '');
-
-    const baseId = sanitizeDocId(`cust_${customerCode}`, `cust_${idx + 1}`).slice(0, 110);
-    const count = (codeOccurrence.get(baseId) || 0) + 1;
-    codeOccurrence.set(baseId, count);
-    const docId = count === 1 ? baseId : `${baseId}_${count}`;
-
-    return {
-      docId,
-      payload: {
-        customerCode,
-        pppoeUsername,
-        pppoePassword,
-        fullName,
-        mobile,
-        area,
-        address,
-        packageName,
-        monthlyBill,
-        expiryDate,
-        balance,
-        status,
-        notes,
-      },
-    };
-  });
-
-  // Collect unique packages detected in PDF
-  const packageMap = new Map<string, { name: string; speedLabel: string; monthlyPrice: number }>();
-  for (const row of normalizedCustomers) {
-    const pkgName = row.payload.packageName;
-    if (!packageMap.has(pkgName)) {
-      packageMap.set(pkgName, {
-        name: pkgName,
-        speedLabel: truncateStr(inferSpeedLabel(pkgName), 80, ''),
-        monthlyPrice: row.payload.monthlyBill > 0 ? row.payload.monthlyBill : 500,
-      });
-    } else {
-      const existing = packageMap.get(pkgName)!;
-      if (existing.monthlyPrice <= 0 && row.payload.monthlyBill > 0) {
-        existing.monthlyPrice = row.payload.monthlyBill;
-      }
-    }
-  }
+  const fallbackArea = (defaultArea || '').trim();
+  const fallbackPkgName = (defaultPackageName || '').trim();
 
   try {
-    const [existingPkgSnap, existingCustSnap] = await Promise.all([
+    const [defaultPkgList, existingPkgSnap, existingCustSnap] = await Promise.all([
+      fetchDefaultPackages(),
       getDocs(query(collection(db, 'workspaces', workspaceId, 'packages'), limit(200))),
       getDocs(query(collection(db, 'workspaces', workspaceId, 'customers'), limit(2000))),
     ]);
 
-    const existingPkgIds = new Set(existingPkgSnap.docs.map((d) => d.id));
-    const existingPkgNames = new Set(
-      existingPkgSnap.docs.map((d) => String(d.data().name || '').trim().toLowerCase())
+    // Build canonical package lookup (default + workspace)
+    const canonicalPkgMap = new Map<string, PackageItem>();
+    for (const p of defaultPkgList) {
+      canonicalPkgMap.set(p.name.trim().toLowerCase(), p);
+    }
+    const workspacePkgList: PackageItem[] = existingPkgSnap.docs.map((d) =>
+      mapPackageDoc(d.id, d.data(), 'workspace')
     );
+    for (const p of workspacePkgList) {
+      const key = p.name.trim().toLowerCase();
+      if (!canonicalPkgMap.has(key)) {
+        canonicalPkgMap.set(key, p);
+      }
+    }
+
+    const firstConfiguredPkg = defaultPkgList[0]?.name || workspacePkgList[0]?.name || 'সাধারণ';
+
+    const normalizedCustomers = customers.map((item, idx) => {
+      const customerCode = truncateStr(item.customer_code, 40, `PDF-${idx + 1}`);
+      const pppoeUsername = truncateStr(item.pppoe_username, 80, customerCode);
+      const pppoePassword = truncateStr(item.pppoe_password, 80, '123456');
+      const fullName = truncateStr(item.full_name, 120, pppoeUsername || `Customer ${idx + 1}`);
+      const mobile = truncateStr(item.mobile, 32, '01700000000');
+      const address = truncateStr(item.address, 240, '');
+      const explicitArea = (item.area || '').trim();
+      const resolvedArea =
+        forceDefaultArea && fallbackArea ? fallbackArea : explicitArea || fallbackArea || 'সাধারণ';
+      const area = truncateStr(resolvedArea, 80, 'সাধারণ');
+
+      const explicitPkg = (item.package_name || '').trim();
+      const matchedExplicit = explicitPkg ? canonicalPkgMap.get(explicitPkg.toLowerCase()) : undefined;
+      const matchedFallback = fallbackPkgName
+        ? canonicalPkgMap.get(fallbackPkgName.toLowerCase())
+        : undefined;
+      const resolvedPkgName =
+        forceDefaultPackage && fallbackPkgName
+          ? matchedFallback?.name || fallbackPkgName
+          : matchedExplicit?.name || explicitPkg || matchedFallback?.name || fallbackPkgName || firstConfiguredPkg;
+      const packageName = truncateStr(resolvedPkgName, 80, firstConfiguredPkg);
+
+      const monthlyBillRaw = Math.max(0, Number(item.monthly_bill) || 0);
+      const resolvedPkgObj = canonicalPkgMap.get(packageName.toLowerCase());
+      const monthlyBill =
+        monthlyBillRaw > 0
+          ? monthlyBillRaw
+          : resolvedPkgObj?.monthly_price && resolvedPkgObj.monthly_price > 0
+          ? resolvedPkgObj.monthly_price
+          : 0;
+
+      const expiryDate = normalizeYmd(item.expiry_date, today);
+      const balanceNum = Number(item.balance);
+      const balance = Number.isFinite(balanceNum) ? balanceNum : 0;
+      const status: 'active' | 'disabled' = item.status === 'disabled' ? 'disabled' : 'active';
+      const notes = truncateStr(item.notes, 400, '');
+
+      const baseId = sanitizeDocId(`cust_${customerCode}`, `cust_${idx + 1}`).slice(0, 110);
+      const count = (codeOccurrence.get(baseId) || 0) + 1;
+      codeOccurrence.set(baseId, count);
+      const docId = count === 1 ? baseId : `${baseId}_${count}`;
+
+      return {
+        docId,
+        payload: {
+          customerCode,
+          pppoeUsername,
+          pppoePassword,
+          fullName,
+          mobile,
+          area,
+          address,
+          packageName,
+          monthlyBill,
+          expiryDate,
+          balance,
+          status,
+          notes,
+        },
+      };
+    });
 
     if (mode === 'replace' && existingCustSnap.docs.length > 0) {
       const deleteDocs = existingCustSnap.docs;
@@ -2116,39 +2366,6 @@ export async function importCustomersBatchToWorkspace(params: {
       | { kind: 'update'; ref: ReturnType<typeof doc>; data: Record<string, unknown> };
 
     const ops: BatchOp[] = [];
-    let createdPackagesCount = 0;
-
-    for (const pkg of packageMap.values()) {
-      if (existingPkgNames.has(pkg.name.trim().toLowerCase())) continue;
-      const pkgId = sanitizeDocId(`pkg_${pkg.name}`, 'pkg');
-      const pkgRef = doc(db, 'workspaces', workspaceId, 'packages', pkgId);
-      if (existingPkgIds.has(pkgId)) {
-        ops.push({
-          kind: 'update',
-          ref: pkgRef,
-          data: {
-            name: pkg.name,
-            speedLabel: pkg.speedLabel,
-            monthlyPrice: Math.max(1, pkg.monthlyPrice),
-            updatedAt: serverTimestamp(),
-          },
-        });
-      } else {
-        createdPackagesCount += 1;
-        ops.push({
-          kind: 'set',
-          ref: pkgRef,
-          data: {
-            name: pkg.name,
-            speedLabel: pkg.speedLabel,
-            monthlyPrice: Math.max(1, pkg.monthlyPrice),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          },
-        });
-      }
-    }
-
     let finalTotalCustomers = existingCustIds.size;
     for (const item of normalizedCustomers) {
       const custRef = doc(db, 'workspaces', workspaceId, 'customers', item.docId);
@@ -2203,10 +2420,8 @@ export async function importCustomersBatchToWorkspace(params: {
 
     return {
       importedCount: normalizedCustomers.length,
-      createdPackagesCount,
-      message: `PDF থেকে ${normalizedCustomers.length} জন গ্রাহক${
-        createdPackagesCount > 0 ? ` এবং ${createdPackagesCount}টি নতুন প্যাকেজ` : ''
-      } সরাসরি Firebase-এ সংরক্ষণ করা হয়েছে।`,
+      createdPackagesCount: 0,
+      message: `ফাইল থেকে ${normalizedCustomers.length} জন গ্রাহক সফলভাবে Firebase-এ সংরক্ষণ করা হয়েছে।`,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `workspaces/${workspaceId}/customers`);

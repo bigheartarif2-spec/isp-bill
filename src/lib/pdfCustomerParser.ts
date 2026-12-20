@@ -139,11 +139,6 @@ function normalizeExtractedRow(
 
   const address = String(raw.address || '').trim();
   const areaRaw = String(raw.area || '').trim();
-  const addressParts = address
-    .split(',')
-    .map((p) => p.trim())
-    .filter(Boolean);
-  const derivedArea = areaRaw || (addressParts.length > 0 ? addressParts[addressParts.length - 1] : 'সাধারণ');
 
   const statusText = String(raw.status || '').trim().toLowerCase();
   const isDisabled =
@@ -163,9 +158,9 @@ function normalizeExtractedRow(
     pppoe_password: '123456',
     full_name: resolvedName,
     mobile: mobileClean,
-    area: derivedArea,
+    area: areaRaw,
     address,
-    package_name: String(raw.package_name || '').trim() || '30Mbps-Mac',
+    package_name: String(raw.package_name || '').trim(),
     monthly_bill: Math.max(0, parseSignedNumber(raw.monthly_bill, 0)),
     expiry_date: normalizePdfDate(raw.expiry_date, fallbackYmd),
     balance: parseSignedNumber(raw.balance, 0),

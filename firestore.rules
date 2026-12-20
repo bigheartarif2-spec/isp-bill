@@ -232,6 +232,14 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidArea(data) {
+      return data.keys().hasAll(['name', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidCustomer(data) {
       return data.keys().hasAll([
           'customerCode',
@@ -391,6 +399,40 @@ service cloud.firestore {
         && docId == 'global'
         && isValidAppConfig(incoming())
         && incoming().updatedAt == request.time;
+    }
+
+    match /defaultAreas/{areaId} {
+      allow get: if isVerifiedUser() && isValidId(areaId);
+      allow list: if isVerifiedUser();
+      allow create: if isSuperAdmin()
+        && isValidId(areaId)
+        && isValidArea(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSuperAdmin()
+        && isValidId(areaId)
+        && isValidArea(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+      allow delete: if isSuperAdmin() && isValidId(areaId);
+    }
+
+    match /defaultPackages/{packageId} {
+      allow get: if isVerifiedUser() && isValidId(packageId);
+      allow list: if isVerifiedUser();
+      allow create: if isSuperAdmin()
+        && isValidId(packageId)
+        && isValidPackage(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSuperAdmin()
+        && isValidId(packageId)
+        && isValidPackage(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'speedLabel', 'monthlyPrice', 'updatedAt']);
+      allow delete: if isSuperAdmin() && isValidId(packageId);
     }
 
     match /users/{uid} {
@@ -657,7 +699,12 @@ service cloud.firestore {
           && isValidPackage(incoming())
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)));
+          && (
+            isSuperAdmin()
+            || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId))
+            || hasWorkspacePerm(workspaceId, 'add_customer')
+            || hasWorkspacePerm(workspaceId, 'edit_customer')
+          );
         allow update: if isVerifiedUser()
           && isValidId(workspaceId)
           && isValidId(packageId)
@@ -669,6 +716,39 @@ service cloud.firestore {
         allow delete: if isVerifiedUser()
           && isValidId(workspaceId)
           && isValidId(packageId)
+          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)));
+      }
+
+      match /areas/{areaId} {
+        allow get: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(areaId)
+          && (isSuperAdmin() || isApprovedMember(workspaceId));
+        allow list: if isVerifiedUser()
+          && (isSuperAdmin() || isApprovedMember(workspaceId));
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(areaId)
+          && isValidArea(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            isSuperAdmin()
+            || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId))
+            || hasWorkspacePerm(workspaceId, 'add_customer')
+            || hasWorkspacePerm(workspaceId, 'edit_customer')
+          );
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(areaId)
+          && isValidArea(incoming())
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+        allow delete: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(areaId)
           && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)));
       }
 

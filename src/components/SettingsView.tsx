@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   Check,
   Mail,
+  MapPin,
   Palette,
   PauseCircle,
   PlayCircle,
@@ -15,7 +16,9 @@ import {
 } from 'lucide-react';
 import { formatTaka } from '../lib/api';
 import {
+  addWorkspaceArea,
   addWorkspacePackage,
+  deleteWorkspaceArea,
   deleteWorkspacePackage,
   fetchWorkspaceSettings,
   fetchWorkspaceTeam,
@@ -26,7 +29,7 @@ import {
   updateWorkspaceMemberPermissions,
 } from '../lib/firestoreService';
 import { APP_THEMES, applyTheme, getStoredThemeId, type AppThemeId } from '../lib/theme';
-import type { PackageItem, StaffPermissions, WorkspaceUser } from '../types/isp';
+import type { AreaItem, PackageItem, StaffPermissions, WorkspaceUser } from '../types/isp';
 
 const DEFAULT_STAFF_PERMISSIONS: StaffPermissions = {
   view_dashboard_summary: false,
@@ -151,7 +154,10 @@ const PRESETS: Array<{ label: string; perms: StaffPermissions }> = [
 
 interface SettingsViewProps {
   workspaceId: string;
+  defaultPackages: PackageItem[];
   packages: PackageItem[];
+  defaultAreas: AreaItem[];
+  workspaceAreas: AreaItem[];
   userRole: 'super_admin' | 'owner' | 'staff';
   currentUserId: string;
   onRefresh: () => void;
@@ -160,7 +166,10 @@ interface SettingsViewProps {
 
 export function SettingsView({
   workspaceId,
+  defaultPackages,
   packages,
+  defaultAreas,
+  workspaceAreas,
   userRole,
   currentUserId,
   onRefresh,
@@ -181,6 +190,9 @@ export function SettingsView({
   const [pkgName, setPkgName] = useState('');
   const [pkgSpeed, setPkgSpeed] = useState('');
   const [pkgPrice, setPkgPrice] = useState<number>(800);
+
+  const [newAreaName, setNewAreaName] = useState('');
+  const [savingArea, setSavingArea] = useState(false);
 
   const canManageTeam = userRole === 'super_admin' || userRole === 'owner';
   const [teamUsers, setTeamUsers] = useState<WorkspaceUser[]>([]);
@@ -281,6 +293,33 @@ export function SettingsView({
       onRefresh();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'মুছে ফেলা যায়নি।', true);
+    }
+  }
+
+  async function handleAddArea(e: FormEvent) {
+    e.preventDefault();
+    const trimmed = newAreaName.trim();
+    if (!trimmed) return;
+    setSavingArea(true);
+    try {
+      await addWorkspaceArea(workspaceId, trimmed);
+      setNewAreaName('');
+      onNotify(`এলাকা "${trimmed}" যুক্ত হয়েছে।`);
+      onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'এলাকা যোগ করা যায়নি।', true);
+    } finally {
+      setSavingArea(false);
+    }
+  }
+
+  async function handleDeleteArea(areaId: string) {
+    try {
+      await deleteWorkspaceArea(workspaceId, areaId);
+      onNotify('নিজস্ব এলাকা মুছে ফেলা হয়েছে।');
+      onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'এলাকা মুছে ফেলা যায়নি।', true);
     }
   }
 
@@ -582,30 +621,155 @@ export function SettingsView({
           </button>
         </form>
 
-        <div className="divide-y divide-slate-200">
-          {packages.map((pkg) => (
-            <div key={pkg.id} className="py-3 flex items-center justify-between gap-3">
-              <div>
-                <div className="text-sm font-semibold text-slate-900">{pkg.name}</div>
-                <div className="text-xs text-slate-500 font-mono">
-                  স্পিড: {pkg.speed_label || pkg.mikrotik_profile}
-                </div>
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <h4 className="text-xs font-bold text-slate-700">
+              ডিফল্ট প্যাকেজ (সুপার অ্যাডমিন কর্তৃক নির্ধারিত) — {defaultPackages.length} টি
+            </h4>
+            {defaultPackages.length === 0 ? (
+              <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                এখনো কোনো ডিফল্ট প্যাকেজ যোগ করা হয়নি।
+              </p>
+            ) : (
+              <div className="border border-slate-200 rounded-lg divide-y divide-slate-200">
+                {defaultPackages.map((pkg) => (
+                  <div key={`def_${pkg.id}`} className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-sm font-semibold text-slate-800">{pkg.name}</div>
+                      <div className="text-xs text-slate-500 font-mono">
+                        স্পিড: {pkg.speed_label || pkg.mikrotik_profile}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2.5">
+                      <span className="text-sm font-mono font-semibold tabular-nums text-slate-800">
+                        {formatTaka(pkg.monthly_price)}
+                      </span>
+                      <span className="text-[11px] font-medium text-slate-500">ডিফল্ট</span>
+                    </div>
+                  </div>
+                ))}
               </div>
-              <div className="flex items-center gap-3">
-                <span className="text-sm font-mono font-semibold tabular-nums text-slate-900">
-                  {formatTaka(pkg.monthly_price)}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void handleDeletePackage(pkg.id)}
-                  aria-label="প্যাকেজ মুছুন"
-                  className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-red-50 cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <h4 className="text-xs font-bold text-slate-700">
+              আপনার নিজস্ব প্যাকেজ (ISP) — {packages.length} টি
+            </h4>
+            {packages.length === 0 ? (
+              <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                এখনো কোনো নিজস্ব প্যাকেজ যোগ করা হয়নি। উপরের ফর্ম থেকে যোগ করুন।
+              </p>
+            ) : (
+              <div className="border border-slate-200 rounded-lg divide-y divide-slate-200">
+                {packages.map((pkg) => (
+                  <div key={pkg.id} className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-sm font-semibold text-slate-900">{pkg.name}</div>
+                      <div className="text-xs text-slate-500 font-mono">
+                        স্পিড: {pkg.speed_label || pkg.mikrotik_profile}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="text-sm font-mono font-semibold tabular-nums text-slate-900">
+                        {formatTaka(pkg.monthly_price)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeletePackage(pkg.id)}
+                        aria-label="প্যাকেজ মুছুন"
+                        className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-red-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
               </div>
-            </div>
-          ))}
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Area / Zone List Management */}
+      <div className="xl:col-span-12 bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+        <div className="flex items-center gap-2.5">
+          <MapPin className="w-5 h-5 text-blue-700 shrink-0" />
+          <div>
+            <h3 className="text-base font-bold text-slate-900">এলাকা / জোন তালিকা</h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              গ্রাহক যুক্ত, এডিট ও ফাইল আপলোড করার সময় সুপার অ্যাডমিনের ডিফল্ট এলাকা ও আপনার নিজস্ব এলাকাগুলো ড্রপডাউনে দেখা যাবে।
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleAddArea} className="flex flex-col sm:flex-row gap-3 pb-4 border-b border-slate-200">
+          <input
+            type="text"
+            required
+            maxLength={80}
+            value={newAreaName}
+            onChange={(e) => setNewAreaName(e.target.value)}
+            placeholder="নতুন নিজস্ব এলাকার নাম লিখুন (যেমন: সেনবাগ বাজার, ছাতারপাইয়া)"
+            className="flex-1 px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+          />
+          <button
+            type="submit"
+            disabled={savingArea}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{savingArea ? 'যোগ হচ্ছে...' : 'এলাকা যোগ করুন'}</span>
+          </button>
+        </form>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="space-y-2.5">
+            <h4 className="text-xs font-bold text-slate-700">
+              ডিফল্ট এলাকা (সুপার অ্যাডমিন কর্তৃক নির্ধারিত) — {defaultAreas.length} টি
+            </h4>
+            {defaultAreas.length === 0 ? (
+              <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                এখনো কোনো ডিফল্ট এলাকা যোগ করা হয়নি।
+              </p>
+            ) : (
+              <div className="border border-slate-200 rounded-lg divide-y divide-slate-200">
+                {defaultAreas.map((area) => (
+                  <div key={area.id} className="px-3.5 py-2.5 flex items-center justify-between text-sm">
+                    <span className="font-medium text-slate-800">{area.name}</span>
+                    <span className="text-[11px] font-medium text-slate-500">ডিফল্ট</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2.5">
+            <h4 className="text-xs font-bold text-slate-700">
+              আপনার নিজস্ব এলাকা (ISP) — {workspaceAreas.length} টি
+            </h4>
+            {workspaceAreas.length === 0 ? (
+              <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                এখনো কোনো নিজস্ব এলাকা যোগ করা হয়নি। উপরের বক্স থেকে যোগ করুন।
+              </p>
+            ) : (
+              <div className="border border-slate-200 rounded-lg divide-y divide-slate-200">
+                {workspaceAreas.map((area) => (
+                  <div key={area.id} className="px-3.5 py-2 flex items-center justify-between gap-3 text-sm">
+                    <span className="font-medium text-slate-900">{area.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteArea(area.id)}
+                      aria-label="এলাকা মুছুন"
+                      className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-red-50 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 

@@ -1,14 +1,22 @@
-import { useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
   Database,
   FileText,
   Loader2,
+  MapPin,
+  Package,
   Upload,
   X,
 } from 'lucide-react';
+import { AreaSelectField } from './AreaSelectField';
+import { PackageSelectField } from './PackageSelectField';
 import {
+  fetchDefaultAreas,
+  fetchDefaultPackages,
+  fetchWorkspaceAreas,
+  fetchWorkspacePackages,
   importCustomersBatchToWorkspace,
   type ImportedPdfCustomerInput,
 } from '../lib/firestoreService';
@@ -17,6 +25,7 @@ import {
   parsePdfFileToCustomers,
   type PdfParseProgress,
 } from '../lib/pdfCustomerParser';
+import type { AreaItem, PackageItem } from '../types/isp';
 
 interface PdfImportModalProps {
   workspaceId: string;
@@ -39,6 +48,18 @@ export function PdfImportModal({
   const [autoSave, setAutoSave] = useState(true);
   const [selectedFileName, setSelectedFileName] = useState('');
 
+  const [defaultAreas, setDefaultAreas] = useState<AreaItem[]>([]);
+  const [workspaceAreas, setWorkspaceAreas] = useState<AreaItem[]>([]);
+  const [loadingAreas, setLoadingAreas] = useState(true);
+  const [defaultArea, setDefaultArea] = useState('');
+  const [forceDefaultArea, setForceDefaultArea] = useState(false);
+
+  const [defaultPackages, setDefaultPackages] = useState<PackageItem[]>([]);
+  const [workspacePackages, setWorkspacePackages] = useState<PackageItem[]>([]);
+  const [loadingPackages, setLoadingPackages] = useState(true);
+  const [defaultPackageName, setDefaultPackageName] = useState('');
+  const [forceDefaultPackage, setForceDefaultPackage] = useState(false);
+
   const [phase, setPhase] = useState<'idle' | 'parsing' | 'ready' | 'saving' | 'done'>('idle');
   const [parseProgress, setParseProgress] = useState<PdfParseProgress | null>(null);
   const [saveProgress, setSaveProgress] = useState<{ done: number; total: number } | null>(null);
@@ -49,6 +70,110 @@ export function PdfImportModal({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
 
+  useEffect(() => {
+    let active = true;
+    setLoadingAreas(true);
+    setLoadingPackages(true);
+    Promise.all([
+      fetchDefaultAreas(),
+      fetchWorkspaceAreas(workspaceId),
+      fetchDefaultPackages(),
+      fetchWorkspacePackages(workspaceId),
+    ])
+      .then(([defAreas, wsAreas, defPkgs, wsPkgs]) => {
+        if (!active) return;
+        setDefaultAreas(defAreas);
+        setWorkspaceAreas(wsAreas);
+        setDefaultPackages(defPkgs);
+        setWorkspacePackages(wsPkgs);
+      })
+      .catch(() => {
+        // Leave lists empty if unavailable
+      })
+      .finally(() => {
+        if (active) {
+          setLoadingAreas(false);
+          setLoadingPackages(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [workspaceId]);
+
+  const combinedAreaNames = useMemo(() => {
+    const names = new Set<string>();
+    for (const a of defaultAreas) names.add(a.name);
+    for (const a of workspaceAreas) names.add(a.name);
+    return Array.from(names).sort((a, b) => a.localeCompare(b, 'bn'));
+  }, [defaultAreas, workspaceAreas]);
+
+  const combinedPackages = useMemo(() => {
+    const map = new Map<string, PackageItem>();
+    for (const p of defaultPackages) map.set(p.name.toLowerCase(), p);
+    for (const p of workspacePackages) {
+      if (!map.has(p.name.toLowerCase())) map.set(p.name.toLowerCase(), p);
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => a.monthly_price - b.monthly_price || a.name.localeCompare(b.name, 'bn')
+    );
+  }, [defaultPackages, workspacePackages]);
+
+  function handleAreaAdded(area: AreaItem) {
+    if (area.source === 'default') {
+      setDefaultAreas((prev) =>
+        prev.some((a) => a.id === area.id || a.name.toLowerCase() === area.name.toLowerCase())
+          ? prev
+          : [...prev, area].sort((a, b) => a.name.localeCompare(b.name, 'bn'))
+      );
+    } else {
+      setWorkspaceAreas((prev) =>
+        prev.some((a) => a.id === area.id || a.name.toLowerCase() === area.name.toLowerCase())
+          ? prev
+          : [...prev, area].sort((a, b) => a.name.localeCompare(b.name, 'bn'))
+      );
+    }
+  }
+
+  function handlePackageAdded(pkg: PackageItem) {
+    if (pkg.source === 'default') {
+      setDefaultPackages((prev) =>
+        prev.some((p) => p.id === pkg.id || p.name.toLowerCase() === pkg.name.toLowerCase())
+          ? prev
+          : [...prev, pkg].sort((a, b) => a.monthly_price - b.monthly_price || a.name.localeCompare(b.name, 'bn'))
+      );
+    } else {
+      setWorkspacePackages((prev) =>
+        prev.some((p) => p.id === pkg.id || p.name.toLowerCase() === pkg.name.toLowerCase())
+          ? prev
+          : [...prev, pkg].sort((a, b) => a.monthly_price - b.monthly_price || a.name.localeCompare(b.name, 'bn'))
+      );
+    }
+  }
+
+  function handleRowAreaChange(rowIdx: number, nextArea: string) {
+    setParsedCustomers((prev) =>
+      prev.map((row, idx) => (idx === rowIdx ? { ...row, area: nextArea } : row))
+    );
+  }
+
+  function handleRowPackageChange(rowIdx: number, nextPkgName: string) {
+    const matched = combinedPackages.find((p) => p.name === nextPkgName);
+    setParsedCustomers((prev) =>
+      prev.map((row, idx) =>
+        idx === rowIdx
+          ? {
+              ...row,
+              package_name: nextPkgName,
+              ...(matched && (!row.monthly_bill || row.monthly_bill <= 0)
+                ? { monthly_bill: matched.monthly_price }
+                : {}),
+            }
+          : row
+      )
+    );
+  }
+
   async function saveCustomersToFirebase(rows: ImportedPdfCustomerInput[], activeMode: 'merge' | 'replace') {
     setPhase('saving');
     setErrorMsg('');
@@ -58,6 +183,10 @@ export function PdfImportModal({
         workspaceId,
         customers: rows,
         mode: activeMode,
+        defaultArea,
+        forceDefaultArea,
+        defaultPackageName,
+        forceDefaultPackage,
         onProgress: (done, total) => {
           setSaveProgress({ done, total });
         },
@@ -147,7 +276,13 @@ export function PdfImportModal({
   }
 
   const totalMonthlyBill = parsedCustomers.reduce((sum, c) => sum + (c.monthly_bill || 0), 0);
-  const uniquePackagesCount = new Set(parsedCustomers.map((c) => c.package_name || '30Mbps-Mac')).size;
+  const uniquePackagesCount = new Set(
+    parsedCustomers.map((c) =>
+      forceDefaultPackage && defaultPackageName.trim()
+        ? defaultPackageName.trim()
+        : (c.package_name || '').trim() || defaultPackageName.trim() || 'সাধারণ'
+    )
+  ).size;
   const busy = phase === 'parsing' || phase === 'saving';
 
   return (
@@ -213,6 +348,98 @@ export function PdfImportModal({
                 এই ওয়ার্কস্পেসের পুরনো গ্রাহক তালিকা মুছে নতুন PDF-এর সব গ্রাহক সেভ হবে।
               </div>
             </button>
+          </div>
+
+          {/* Area Assignment */}
+          <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5">
+            <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+              <MapPin className="w-4 h-4 text-blue-700 shrink-0" />
+              <span>এলাকা নির্ধারণ (ঠিকানা ও এলাকা আলাদা রাখতে)</span>
+            </div>
+            <p className="text-[11px] text-slate-600">
+              ফাইলের ঠিকানা আর এলাকার সাথে মিশবে না। নিচ থেকে ডিফল্ট বা নিজস্ব এলাকা নির্বাচন করুন অথবা নতুন এলাকা যোগ করুন।
+            </p>
+            <AreaSelectField
+              workspaceId={workspaceId}
+              value={defaultArea}
+              onChange={setDefaultArea}
+              defaultAreas={defaultAreas}
+              workspaceAreas={workspaceAreas}
+              onAreaAdded={handleAreaAdded}
+              disabled={busy || loadingAreas}
+              allowEmpty
+              emptyLabel={loadingAreas ? 'এলাকা তালিকা লোড হচ্ছে...' : 'ফাইলের এলাকা রাখুন / সাধারণ'}
+            />
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 pt-0.5 text-[11px] text-slate-700">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="radio"
+                  name="areaApplyMode"
+                  disabled={busy}
+                  checked={!forceDefaultArea}
+                  onChange={() => setForceDefaultArea(false)}
+                  className="text-blue-700 focus:ring-blue-600"
+                />
+                <span>ফাইলে আলাদা 'এলাকা' কলাম থাকলে সেটি রাখুন, না থাকলে এই এলাকা বসান</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="radio"
+                  name="areaApplyMode"
+                  disabled={busy}
+                  checked={forceDefaultArea}
+                  onChange={() => setForceDefaultArea(true)}
+                  className="text-blue-700 focus:ring-blue-600"
+                />
+                <span>সবার জন্য এই এলাকা ব্যবহার করুন</span>
+              </label>
+            </div>
+          </div>
+
+          {/* Package Assignment */}
+          <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5">
+            <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+              <Package className="w-4 h-4 text-blue-700 shrink-0" />
+              <span>ইন্টারনেট প্যাকেজ নির্ধারণ (উল্টাপাল্টা প্যাকেজ বন্ধ করতে)</span>
+            </div>
+            <p className="text-[11px] text-slate-600">
+              ফাইল থেকে আর অপ্রয়োজনীয় প্যাকেজ তৈরি হবে না। ডিফল্ট বা নিজস্ব প্যাকেজ নির্বাচন করুন অথবা নতুন প্যাকেজ যোগ করুন।
+            </p>
+            <PackageSelectField
+              workspaceId={workspaceId}
+              value={defaultPackageName}
+              onChange={(pkgName) => setDefaultPackageName(pkgName)}
+              defaultPackages={defaultPackages}
+              workspacePackages={workspacePackages}
+              onPackageAdded={handlePackageAdded}
+              disabled={busy || loadingPackages}
+              allowEmpty
+              emptyLabel={loadingPackages ? 'প্যাকেজ তালিকা লোড হচ্ছে...' : 'ফাইলের প্যাকেজ রাখুন / প্রথম ডিফল্ট'}
+            />
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 pt-0.5 text-[11px] text-slate-700">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="radio"
+                  name="pkgApplyMode"
+                  disabled={busy}
+                  checked={!forceDefaultPackage}
+                  onChange={() => setForceDefaultPackage(false)}
+                  className="text-blue-700 focus:ring-blue-600"
+                />
+                <span>ফাইলে প্যাকেজ থাকলে সেটি রাখুন, না থাকলে এই প্যাকেজ বসান</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="radio"
+                  name="pkgApplyMode"
+                  disabled={busy}
+                  checked={forceDefaultPackage}
+                  onChange={() => setForceDefaultPackage(true)}
+                  className="text-blue-700 focus:ring-blue-600"
+                />
+                <span>সবার জন্য এই প্যাকেজ ব্যবহার করুন</span>
+              </label>
+            </div>
           </div>
 
           <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
@@ -363,34 +590,89 @@ export function PdfImportModal({
                         <th className="py-2 px-3 font-semibold">#</th>
                         <th className="py-2 px-3 font-semibold">আইডি / PPPoE</th>
                         <th className="py-2 px-3 font-semibold">নাম ও মোবাইল</th>
+                        <th className="py-2 px-3 font-semibold">এলাকা</th>
+                        <th className="py-2 px-3 font-semibold">ঠিকানা</th>
                         <th className="py-2 px-3 font-semibold">প্যাকেজ</th>
                         <th className="py-2 px-3 font-semibold text-right">বিল / ব্যালেন্স</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
-                      {parsedCustomers.slice(0, 50).map((c, idx) => (
-                        <tr key={`${c.customer_code}_${idx}`} className="hover:bg-slate-50">
-                          <td className="py-1.5 px-3 font-mono text-slate-500">{idx + 1}</td>
-                          <td className="py-1.5 px-3 font-mono">
-                            <div className="font-semibold text-slate-900">{c.customer_code}</div>
-                            <div className="text-blue-700">{c.pppoe_username}</div>
-                          </td>
-                          <td className="py-1.5 px-3">
-                            <div className="font-medium text-slate-900">{c.full_name}</div>
-                            <div className="font-mono text-slate-500">{c.mobile}</div>
-                          </td>
-                          <td className="py-1.5 px-3">
-                            <div>{c.package_name}</div>
-                            <div className="text-slate-500 font-mono">{c.expiry_date}</div>
-                          </td>
-                          <td className="py-1.5 px-3 text-right font-mono tabular-nums">
-                            <div>৳{c.monthly_bill}</div>
-                            <div className={c.balance < 0 ? 'text-red-700 font-semibold' : 'text-slate-600'}>
-                              {c.balance}
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
+                      {parsedCustomers.slice(0, 50).map((c, idx) => {
+                        const effectiveArea =
+                          forceDefaultArea && defaultArea.trim()
+                            ? defaultArea.trim()
+                            : (c.area || '').trim();
+                        return (
+                          <tr key={`${c.customer_code}_${idx}`} className="hover:bg-slate-50">
+                            <td className="py-1.5 px-3 font-mono text-slate-500">{idx + 1}</td>
+                            <td className="py-1.5 px-3 font-mono">
+                              <div className="font-semibold text-slate-900">{c.customer_code}</div>
+                              <div className="text-blue-700">{c.pppoe_username}</div>
+                            </td>
+                            <td className="py-1.5 px-3">
+                              <div className="font-medium text-slate-900">{c.full_name}</div>
+                              <div className="font-mono text-slate-500">{c.mobile}</div>
+                            </td>
+                            <td className="py-1.5 px-3 min-w-[130px]">
+                              <select
+                                disabled={busy || forceDefaultArea}
+                                value={effectiveArea}
+                                onChange={(e) => handleRowAreaChange(idx, e.target.value)}
+                                aria-label="এলাকা"
+                                className="w-full px-1.5 py-1 text-[11px] border border-slate-300 rounded bg-white disabled:bg-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                              >
+                                <option value="">{defaultArea.trim() || 'সাধারণ'}</option>
+                                {combinedAreaNames.map((name) => (
+                                  <option key={name} value={name}>
+                                    {name}
+                                  </option>
+                                ))}
+                                {effectiveArea && !combinedAreaNames.includes(effectiveArea) && (
+                                  <option value={effectiveArea}>{effectiveArea}</option>
+                                )}
+                              </select>
+                            </td>
+                            <td className="py-1.5 px-3 text-slate-600 max-w-[160px] truncate" title={c.address || ''}>
+                              {c.address || '—'}
+                            </td>
+                            <td className="py-1.5 px-3 min-w-[140px] space-y-1">
+                              <select
+                                disabled={busy || forceDefaultPackage}
+                                value={
+                                  forceDefaultPackage && defaultPackageName.trim()
+                                    ? defaultPackageName.trim()
+                                    : (c.package_name || '').trim()
+                                }
+                                onChange={(e) => handleRowPackageChange(idx, e.target.value)}
+                                aria-label="প্যাকেজ"
+                                className="w-full px-1.5 py-1 text-[11px] border border-slate-300 rounded bg-white disabled:bg-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                              >
+                                <option value="">{defaultPackageName.trim() || 'ডিফল্ট'}</option>
+                                {combinedPackages.map((pkg) => (
+                                  <option key={`${pkg.source || 'ws'}_${pkg.id}`} value={pkg.name}>
+                                    {pkg.name} (৳{pkg.monthly_price})
+                                  </option>
+                                ))}
+                                {(c.package_name || '').trim() &&
+                                  !combinedPackages.some(
+                                    (p) => p.name.toLowerCase() === (c.package_name || '').trim().toLowerCase()
+                                  ) && (
+                                    <option value={(c.package_name || '').trim()}>
+                                      {(c.package_name || '').trim()}
+                                    </option>
+                                  )}
+                              </select>
+                              <div className="text-slate-500 font-mono text-[10px]">{c.expiry_date}</div>
+                            </td>
+                            <td className="py-1.5 px-3 text-right font-mono tabular-nums">
+                              <div>৳{c.monthly_bill}</div>
+                              <div className={c.balance < 0 ? 'text-red-700 font-semibold' : 'text-slate-600'}>
+                                {c.balance}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

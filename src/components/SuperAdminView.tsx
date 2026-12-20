@@ -5,6 +5,8 @@ import {
   Building2,
   CheckCircle2,
   FileText,
+  MapPin,
+  Package,
   Plus,
   RefreshCw,
   ShieldCheck,
@@ -12,17 +14,24 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { formatTaka } from '../lib/api';
 import { PdfImportModal } from './PdfImportModal';
 import {
+  addDefaultAreaBySuperAdmin,
+  addDefaultPackageBySuperAdmin,
   createWorkspaceBySuperAdmin,
+  deleteDefaultAreaBySuperAdmin,
+  deleteDefaultPackageBySuperAdmin,
   deleteWorkspaceBySuperAdmin,
+  fetchDefaultAreas,
+  fetchDefaultPackages,
   fetchSuperAdminWorkspaces,
   HOME_WORKSPACE_ID,
   setAutoApproveWorkspacesConfig,
   switchSuperAdminActiveWorkspace,
   updateWorkspaceApprovalStatus,
 } from '../lib/firestoreService';
-import type { UserInfo, WorkspaceSummary } from '../types/isp';
+import type { AreaItem, PackageItem, UserInfo, WorkspaceSummary } from '../types/isp';
 
 interface SuperAdminViewProps {
   currentUser: UserInfo;
@@ -59,6 +68,42 @@ export function SuperAdminView({
   const [switchingWsId, setSwitchingWsId] = useState<string | null>(null);
   const [pdfTargetWs, setPdfTargetWs] = useState<WorkspaceSummary | null>(null);
 
+  const [defaultAreas, setDefaultAreas] = useState<AreaItem[]>([]);
+  const [loadingAreas, setLoadingAreas] = useState(true);
+  const [newDefaultAreaName, setNewDefaultAreaName] = useState('');
+  const [savingDefaultArea, setSavingDefaultArea] = useState(false);
+
+  const [defaultPackages, setDefaultPackages] = useState<PackageItem[]>([]);
+  const [loadingPackages, setLoadingPackages] = useState(true);
+  const [newPkgName, setNewPkgName] = useState('');
+  const [newPkgSpeed, setNewPkgSpeed] = useState('');
+  const [newPkgPrice, setNewPkgPrice] = useState<number>(500);
+  const [savingDefaultPkg, setSavingDefaultPkg] = useState(false);
+
+  const loadDefaultAreas = useCallback(async () => {
+    setLoadingAreas(true);
+    try {
+      const list = await fetchDefaultAreas();
+      setDefaultAreas(list);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'ডিফল্ট এলাকা তালিকা লোড করা যায়নি।', true);
+    } finally {
+      setLoadingAreas(false);
+    }
+  }, [onNotify]);
+
+  const loadDefaultPackages = useCallback(async () => {
+    setLoadingPackages(true);
+    try {
+      const list = await fetchDefaultPackages();
+      setDefaultPackages(list);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'ডিফল্ট প্যাকেজ তালিকা লোড করা যায়নি।', true);
+    } finally {
+      setLoadingPackages(false);
+    }
+  }, [onNotify]);
+
   const loadWorkspaces = useCallback(async () => {
     setLoading(true);
     try {
@@ -75,7 +120,73 @@ export function SuperAdminView({
 
   useEffect(() => {
     void loadWorkspaces();
-  }, [loadWorkspaces]);
+    void loadDefaultAreas();
+    void loadDefaultPackages();
+  }, [loadWorkspaces, loadDefaultAreas, loadDefaultPackages]);
+
+  async function handleAddDefaultArea(e: FormEvent) {
+    e.preventDefault();
+    const trimmed = newDefaultAreaName.trim();
+    if (!trimmed) return;
+    setSavingDefaultArea(true);
+    try {
+      await addDefaultAreaBySuperAdmin(trimmed);
+      setNewDefaultAreaName('');
+      onNotify(`ডিফল্ট এলাকা "${trimmed}" যুক্ত হয়েছে।`);
+      await loadDefaultAreas();
+      await onDataChanged();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'ডিফল্ট এলাকা যোগ করা যায়নি।', true);
+    } finally {
+      setSavingDefaultArea(false);
+    }
+  }
+
+  async function handleDeleteDefaultArea(areaId: string) {
+    try {
+      await deleteDefaultAreaBySuperAdmin(areaId);
+      onNotify('ডিফল্ট এলাকা মুছে ফেলা হয়েছে।');
+      await loadDefaultAreas();
+      await onDataChanged();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'ডিফল্ট এলাকা মুছে ফেলা যায়নি।', true);
+    }
+  }
+
+  async function handleAddDefaultPackage(e: FormEvent) {
+    e.preventDefault();
+    const trimmed = newPkgName.trim();
+    if (!trimmed) return;
+    setSavingDefaultPkg(true);
+    try {
+      await addDefaultPackageBySuperAdmin({
+        name: trimmed,
+        speed_label: newPkgSpeed.trim() || trimmed,
+        monthly_price: Math.max(1, Number(newPkgPrice) || 1),
+      });
+      setNewPkgName('');
+      setNewPkgSpeed('');
+      setNewPkgPrice(500);
+      onNotify(`ডিফল্ট প্যাকেজ "${trimmed}" যুক্ত হয়েছে।`);
+      await loadDefaultPackages();
+      await onDataChanged();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'ডিফল্ট প্যাকেজ যোগ করা যায়নি।', true);
+    } finally {
+      setSavingDefaultPkg(false);
+    }
+  }
+
+  async function handleDeleteDefaultPackage(pkgId: string) {
+    try {
+      await deleteDefaultPackageBySuperAdmin(pkgId);
+      onNotify('ডিফল্ট প্যাকেজ মুছে ফেলা হয়েছে।');
+      await loadDefaultPackages();
+      await onDataChanged();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'ডিফল্ট প্যাকেজ মুছে ফেলা যায়নি।', true);
+    }
+  }
 
   async function handleStatusChange(workspaceId: string, status: 'approved' | 'rejected' | 'suspended') {
     setBusyWsId(workspaceId);
@@ -254,6 +365,162 @@ export function SuperAdminView({
               : 'অটো-অনুমোদন: বন্ধ (চালু করতে ক্লিক)'}
           </button>
         </div>
+      </section>
+
+      {/* Global Default Areas (visible to all ISP workspaces) */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <MapPin className="w-5 h-5 text-blue-700 shrink-0" />
+            <div>
+              <h4 className="text-sm font-bold text-slate-900">
+                ডিফল্ট এলাকা তালিকা (সকল ISP-এর জন্য)
+              </h4>
+              <p className="text-xs text-slate-500 mt-0.5">
+                এখানে যোগ করা এলাকাগুলো সব ISP-এর নতুন গ্রাহক তৈরি, এডিট এবং PDF/CSV ফাইল ইমপোর্টের ড্রপডাউনে দেখা যাবে।
+              </p>
+            </div>
+          </div>
+          <span className="text-xs font-mono font-semibold text-slate-600">
+            মোট: {defaultAreas.length} টি
+          </span>
+        </div>
+
+        <form onSubmit={handleAddDefaultArea} className="flex flex-col sm:flex-row gap-3">
+          <input
+            type="text"
+            required
+            maxLength={80}
+            value={newDefaultAreaName}
+            onChange={(e) => setNewDefaultAreaName(e.target.value)}
+            placeholder="নতুন ডিফল্ট এলাকার নাম লিখুন (যেমন: সেনবাগ, ছাতারপাইয়া, কাবিলপুর)"
+            className="flex-1 px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+          />
+          <button
+            type="submit"
+            disabled={savingDefaultArea}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{savingDefaultArea ? 'যোগ হচ্ছে...' : 'ডিফল্ট এলাকা যোগ করুন'}</span>
+          </button>
+        </form>
+
+        {loadingAreas && defaultAreas.length === 0 ? (
+          <p className="text-xs text-slate-500">ডিফল্ট এলাকা তালিকা লোড হচ্ছে...</p>
+        ) : defaultAreas.length === 0 ? (
+          <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-3">
+            এখনো কোনো ডিফল্ট এলাকা যোগ করা হয়নি।
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5">
+            {defaultAreas.map((area) => (
+              <div
+                key={area.id}
+                className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between gap-2"
+              >
+                <span className="text-sm font-medium text-slate-800 truncate">{area.name}</span>
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteDefaultArea(area.id)}
+                  aria-label={`${area.name} মুছুন`}
+                  className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Global Default Packages (visible to all ISP workspaces) */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <Package className="w-5 h-5 text-blue-700 shrink-0" />
+            <div>
+              <h4 className="text-sm font-bold text-slate-900">
+                ডিফল্ট ইন্টারনেট প্যাকেজ তালিকা (সকল ISP-এর জন্য)
+              </h4>
+              <p className="text-xs text-slate-500 mt-0.5">
+                এখানে যোগ করা প্যাকেজগুলো সব ISP-এর নতুন গ্রাহক তৈরি, এডিট এবং PDF/CSV ফাইল ইমপোর্টের ড্রপডাউনে দেখা যাবে।
+              </p>
+            </div>
+          </div>
+          <span className="text-xs font-mono font-semibold text-slate-600">
+            মোট: {defaultPackages.length} টি
+          </span>
+        </div>
+
+        <form onSubmit={handleAddDefaultPackage} className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <input
+            type="text"
+            required
+            maxLength={80}
+            value={newPkgName}
+            onChange={(e) => setNewPkgName(e.target.value)}
+            placeholder="প্যাকেজের নাম (যেমন: 30Mbps-Mac)"
+            className="px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+          />
+          <input
+            type="text"
+            maxLength={80}
+            value={newPkgSpeed}
+            onChange={(e) => setNewPkgSpeed(e.target.value)}
+            placeholder="স্পিড (যেমন: 30 Mbps)"
+            className="px-3.5 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+          />
+          <input
+            type="number"
+            required
+            min={1}
+            value={newPkgPrice}
+            onChange={(e) => setNewPkgPrice(Number(e.target.value))}
+            placeholder="মাসিক বিল (৳)"
+            className="px-3.5 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+          />
+          <button
+            type="submit"
+            disabled={savingDefaultPkg}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{savingDefaultPkg ? 'যোগ হচ্ছে...' : 'ডিফল্ট প্যাকেজ যোগ'}</span>
+          </button>
+        </form>
+
+        {loadingPackages && defaultPackages.length === 0 ? (
+          <p className="text-xs text-slate-500">ডিফল্ট প্যাকেজ তালিকা লোড হচ্ছে...</p>
+        ) : defaultPackages.length === 0 ? (
+          <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-3">
+            এখনো কোনো ডিফল্ট প্যাকেজ যোগ করা হয়নি।
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5">
+            {defaultPackages.map((pkg) => (
+              <div
+                key={pkg.id}
+                className="px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-slate-800 truncate">{pkg.name}</div>
+                  <div className="text-[11px] text-slate-500 font-mono">
+                    {pkg.speed_label || pkg.mikrotik_profile} · {formatTaka(pkg.monthly_price)}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteDefaultPackage(pkg.id)}
+                  aria-label={`${pkg.name} মুছুন`}
+                  className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Workspaces Approval Table */}

@@ -67,8 +67,9 @@ async function extractCustomersFromPageWithRetry(params: {
             `3. Format expiry_date strictly as YYYY-MM-DD (convert DD.MM.YYYY or DD/MM/YYYY or DD-MM-YYYY to YYYY-MM-DD; if missing, leave empty string "").`,
             `4. Parse monthly_bill as a non-negative number and balance as a signed number (keep negative sign for dues like -500 or বকেয়া).`,
             `5. Map status: "disabled" ONLY if explicitly closed/disabled/inactive/বন্ধ; otherwise "active" (including চালু, বিল বাকি, Active).`,
-            `6. If area is not a separate column, put the last locality/area segment from address into area.`,
-            `7. Do NOT include summary/total rows (like মোট / Total).`,
+            `6. Keep area and address strictly separate. Only fill area if the table has a dedicated Area/Zone/এলাকা/জোন column; otherwise set area to empty string "" and do NOT copy any part of address into area.`,
+            `7. Extract package_name only if clearly shown in a Package/Plan/Profile/প্যাকেজ column; otherwise leave package_name as empty string "" (do NOT guess or invent package names).`,
+            `8. Do NOT include summary/total rows (like মোট / Total).`,
             textHint ? `\nExtracted PDF text hint for reference:\n${textHint.slice(0, 6000)}` : '',
           ]
             .filter(Boolean)

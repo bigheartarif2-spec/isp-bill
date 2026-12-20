@@ -51,6 +51,7 @@ import {
 } from './lib/firestoreService';
 import { autoSyncDailyBackupToDriveIfNeeded, getCachedGoogleToken, googleDriveSignOut } from './lib/googleDrive';
 import type {
+  AreaItem,
   Customer,
   DashboardData,
   PackageItem,
@@ -100,7 +101,10 @@ export default function App() {
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [allCustomers, setAllCustomers] = useState<Customer[]>([]);
   const [allPayments, setAllPayments] = useState<Payment[]>([]);
+  const [defaultPackages, setDefaultPackages] = useState<PackageItem[]>([]);
   const [packages, setPackages] = useState<PackageItem[]>([]);
+  const [defaultAreas, setDefaultAreas] = useState<AreaItem[]>([]);
+  const [workspaceAreas, setWorkspaceAreas] = useState<AreaItem[]>([]);
   const [loadingData, setLoadingData] = useState(false);
   const [pdfImportOpen, setPdfImportOpen] = useState(false);
 
@@ -241,7 +245,10 @@ export default function App() {
       const snapshot = await fetchWorkspaceSnapshot(user.workspaceId, user);
       setDashboard(snapshot.dashboard);
       setAllCustomers(snapshot.allCustomers);
+      setDefaultPackages(snapshot.defaultPackages);
       setPackages(snapshot.packages);
+      setDefaultAreas(snapshot.defaultAreas);
+      setWorkspaceAreas(snapshot.workspaceAreas);
       setAllPayments(snapshot.allPayments);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'তথ্য লোড করা যায়নি।';
@@ -250,6 +257,46 @@ export default function App() {
       setLoadingData(false);
     }
   }, [user, notify]);
+
+  const handlePackageAdded = useCallback((pkg: PackageItem) => {
+    if (pkg.source === 'default') {
+      setDefaultPackages((prev) =>
+        prev.some((p) => p.id === pkg.id || p.name.toLowerCase() === pkg.name.toLowerCase())
+          ? prev
+          : [...prev, pkg].sort((a, b) => a.monthly_price - b.monthly_price || a.name.localeCompare(b.name, 'bn'))
+      );
+    } else {
+      setPackages((prev) =>
+        prev.some((p) => p.id === pkg.id || p.name.toLowerCase() === pkg.name.toLowerCase())
+          ? prev
+          : [...prev, pkg].sort((a, b) => a.monthly_price - b.monthly_price || a.name.localeCompare(b.name, 'bn'))
+      );
+    }
+  }, []);
+
+  const handleAreaAdded = useCallback((area: AreaItem) => {
+    if (area.source === 'default') {
+      setDefaultAreas((prev) =>
+        prev.some((a) => a.id === area.id || a.name.toLowerCase() === area.name.toLowerCase())
+          ? prev
+          : [...prev, area].sort((a, b) => a.name.localeCompare(b.name, 'bn'))
+      );
+    } else {
+      setWorkspaceAreas((prev) =>
+        prev.some((a) => a.id === area.id || a.name.toLowerCase() === area.name.toLowerCase())
+          ? prev
+          : [...prev, area].sort((a, b) => a.name.localeCompare(b.name, 'bn'))
+      );
+    }
+    setDashboard((prev) => {
+      if (!prev) return prev;
+      if (prev.areas.includes(area.name)) return prev;
+      return {
+        ...prev,
+        areas: [...prev.areas, area.name].sort((a, b) => a.localeCompare(b, 'bn')),
+      };
+    });
+  }, []);
 
   useEffect(() => {
     if (user) {
@@ -1367,18 +1414,48 @@ export default function App() {
                                     />
                                   </td>
                                   <td className="py-2 px-3 space-y-1 align-top min-w-[180px]">
-                                    <input
-                                      type="text"
+                                    <select
                                       value={areaVal}
                                       onChange={(e) => updateQuickDraft(c, { area: e.target.value })}
                                       aria-label="এলাকা"
                                       className="w-full px-2 py-1 text-xs border border-slate-300 rounded bg-white focus:outline-none focus:ring-1 focus:ring-blue-600"
-                                    />
+                                    >
+                                      {defaultAreas.length > 0 && (
+                                        <optgroup label="ডিফল্ট এলাকা (অ্যাডমিন)">
+                                          {defaultAreas.map((area) => (
+                                            <option key={`def_${area.id}`} value={area.name}>
+                                              {area.name}
+                                            </option>
+                                          ))}
+                                        </optgroup>
+                                      )}
+                                      {workspaceAreas.length > 0 && (
+                                        <optgroup label="নিজস্ব এলাকা (ISP)">
+                                          {workspaceAreas
+                                            .filter(
+                                              (wa) =>
+                                                !defaultAreas.some(
+                                                  (da) => da.name.toLowerCase() === wa.name.toLowerCase()
+                                                )
+                                            )
+                                            .map((area) => (
+                                              <option key={`ws_${area.id}`} value={area.name}>
+                                                {area.name}
+                                              </option>
+                                            ))}
+                                        </optgroup>
+                                      )}
+                                      {areaVal &&
+                                        !defaultAreas.some((da) => da.name === areaVal) &&
+                                        !workspaceAreas.some((wa) => wa.name === areaVal) && (
+                                          <option value={areaVal}>{areaVal}</option>
+                                        )}
+                                    </select>
                                     <input
                                       type="text"
                                       value={addressVal}
                                       onChange={(e) => updateQuickDraft(c, { address: e.target.value })}
-                                      placeholder="ঠিকানা"
+                                      placeholder="বিস্তারিত ঠিকানা (এলাকা ছাড়া)"
                                       aria-label="ঠিকানা"
                                       className="w-full px-2 py-1 text-xs border border-slate-300 rounded bg-white focus:outline-none focus:ring-1 focus:ring-blue-600"
                                     />
@@ -1388,7 +1465,9 @@ export default function App() {
                                       value={pkgVal}
                                       onChange={(e) => {
                                         const nextPkg = e.target.value;
-                                        const foundPkg = packages.find((p) => p.name === nextPkg);
+                                        const foundPkg =
+                                          defaultPackages.find((p) => p.name === nextPkg) ??
+                                          packages.find((p) => p.name === nextPkg);
                                         updateQuickDraft(c, {
                                           package_name: nextPkg,
                                           ...(foundPkg ? { monthly_bill: foundPkg.monthly_price } : {}),
@@ -1397,14 +1476,36 @@ export default function App() {
                                       aria-label="প্যাকেজ"
                                       className="w-full px-2 py-1 text-xs border border-slate-300 rounded bg-white focus:outline-none focus:ring-1 focus:ring-blue-600"
                                     >
-                                      {packages.map((pkg) => (
-                                        <option key={pkg.id} value={pkg.name}>
-                                          {pkg.name}
-                                        </option>
-                                      ))}
-                                      {!packages.some((p) => p.name === pkgVal) && (
-                                        <option value={pkgVal}>{pkgVal}</option>
+                                      {defaultPackages.length > 0 && (
+                                        <optgroup label="ডিফল্ট প্যাকেজ (অ্যাডমিন)">
+                                          {defaultPackages.map((pkg) => (
+                                            <option key={`def_${pkg.id}`} value={pkg.name}>
+                                              {pkg.name}
+                                            </option>
+                                          ))}
+                                        </optgroup>
                                       )}
+                                      {packages.length > 0 && (
+                                        <optgroup label="নিজস্ব প্যাকেজ (ISP)">
+                                          {packages
+                                            .filter(
+                                              (wp) =>
+                                                !defaultPackages.some(
+                                                  (dp) => dp.name.toLowerCase() === wp.name.toLowerCase()
+                                                )
+                                            )
+                                            .map((pkg) => (
+                                              <option key={`ws_${pkg.id}`} value={pkg.name}>
+                                                {pkg.name}
+                                              </option>
+                                            ))}
+                                        </optgroup>
+                                      )}
+                                      {pkgVal &&
+                                        !defaultPackages.some((dp) => dp.name === pkgVal) &&
+                                        !packages.some((wp) => wp.name === pkgVal) && (
+                                          <option value={pkgVal}>{pkgVal}</option>
+                                        )}
                                     </select>
                                     <input
                                       type="number"
@@ -1763,7 +1864,10 @@ export default function App() {
             {resolvedActiveTab === 'settings' && canManageWorkspace && (
               <SettingsView
                 workspaceId={user.workspaceId}
+                defaultPackages={defaultPackages}
                 packages={packages}
+                defaultAreas={defaultAreas}
+                workspaceAreas={workspaceAreas}
                 userRole={user.role}
                 currentUserId={user.sub}
                 onRefresh={loadWorkspaceData}
@@ -1799,7 +1903,12 @@ export default function App() {
         {customerModalOpen && (editingCustomer ? hasPerm('edit_customer') : hasPerm('add_customer')) && (
           <CustomerModal
             workspaceId={user.workspaceId}
+            defaultPackages={defaultPackages}
             packages={packages}
+            onPackageAdded={handlePackageAdded}
+            defaultAreas={defaultAreas}
+            workspaceAreas={workspaceAreas}
+            onAreaAdded={handleAreaAdded}
             today={today}
             editingCustomer={editingCustomer}
             onClose={() => {

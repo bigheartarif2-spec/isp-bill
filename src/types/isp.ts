@@ -103,6 +103,13 @@ export interface PackageItem {
   mikrotik_profile: string;
   speed_label: string;
   monthly_price: number;
+  source?: 'default' | 'workspace';
+}
+
+export interface AreaItem {
+  id: string;
+  name: string;
+  source: 'default' | 'workspace';
 }
 
 export interface DashboardData {

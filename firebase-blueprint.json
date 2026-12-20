@@ -301,6 +301,27 @@
       },
       "required": ["name", "speedLabel", "monthlyPrice", "createdAt", "updatedAt"]
     },
+    "Area": {
+      "title": "Area",
+      "description": "Service area/zone label configured globally by Super Admin or locally per ISP workspace.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["name", "createdAt", "updatedAt"]
+    },
     "Customer": {
       "title": "Customer",
       "description": "ISP subscriber profile, package assignment, expiry date, and balance ledger.",
@@ -475,6 +496,14 @@
       "schema": { "$ref": "#/entities/AppConfig" },
       "description": "Global platform configuration."
     },
+    "/defaultAreas/{areaId}": {
+      "schema": { "$ref": "#/entities/Area" },
+      "description": "Global default ISP service areas managed by Super Admin and visible to all verified ISP users."
+    },
+    "/defaultPackages/{packageId}": {
+      "schema": { "$ref": "#/entities/Package" },
+      "description": "Global default ISP internet packages managed by Super Admin and visible to all verified ISP users."
+    },
     "/users/{uid}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private user routing profile."
@@ -502,6 +531,10 @@
     "/workspaces/{workspaceId}/packages/{packageId}": {
       "schema": { "$ref": "#/entities/Package" },
       "description": "ISP internet packages."
+    },
+    "/workspaces/{workspaceId}/areas/{areaId}": {
+      "schema": { "$ref": "#/entities/Area" },
+      "description": "Custom ISP service areas configured within a workspace."
     },
     "/workspaces/{workspaceId}/customers/{customerId}": {
       "schema": { "$ref": "#/entities/Customer" },

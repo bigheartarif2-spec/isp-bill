@@ -1,11 +1,18 @@
 import { useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
+import { AreaSelectField } from './AreaSelectField';
+import { PackageSelectField } from './PackageSelectField';
 import { saveCustomerRecord } from '../lib/firestoreService';
-import type { Customer, PackageItem } from '../types/isp';
+import type { AreaItem, Customer, PackageItem } from '../types/isp';
 
 interface CustomerModalProps {
   workspaceId: string;
+  defaultPackages: PackageItem[];
   packages: PackageItem[];
+  onPackageAdded: (pkg: PackageItem) => void;
+  defaultAreas: AreaItem[];
+  workspaceAreas: AreaItem[];
+  onAreaAdded: (area: AreaItem) => void;
   today: string;
   editingCustomer: Customer | null;
   onClose: () => void;
@@ -14,13 +21,18 @@ interface CustomerModalProps {
 
 export function CustomerModal({
   workspaceId,
+  defaultPackages,
   packages,
+  onPackageAdded,
+  defaultAreas,
+  workspaceAreas,
+  onAreaAdded,
   today,
   editingCustomer,
   onClose,
   onSaved,
 }: CustomerModalProps) {
-  const defaultPkg = packages[0];
+  const defaultPkg = defaultPackages[0] ?? packages[0];
   const [customerCode, setCustomerCode] = useState(editingCustomer?.customer_code ?? '');
   const [pppoeUsername, setPppoeUsername] = useState(editingCustomer?.pppoe_username ?? '');
   const [pppoePassword, setPppoePassword] = useState(editingCustomer?.pppoe_password ?? '123456');
@@ -29,7 +41,7 @@ export function CustomerModal({
   const [area, setArea] = useState(editingCustomer?.area ?? '');
   const [address, setAddress] = useState(editingCustomer?.address ?? '');
   const [packageName, setPackageName] = useState(
-    editingCustomer?.package_name ?? defaultPkg?.name ?? '30Mbps-Mac'
+    editingCustomer?.package_name ?? defaultPkg?.name ?? ''
   );
   const [monthlyBill, setMonthlyBill] = useState<number>(
     editingCustomer?.monthly_bill ?? defaultPkg?.monthly_price ?? 500
@@ -43,9 +55,12 @@ export function CustomerModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
-  function handlePackageChange(pkgName: string) {
+  function handlePackageChange(pkgName: string, matched?: PackageItem) {
     setPackageName(pkgName);
-    const found = packages.find((p) => p.name === pkgName);
+    const found =
+      matched ??
+      defaultPackages.find((p) => p.name === pkgName) ??
+      packages.find((p) => p.name === pkgName);
     if (found) {
       setMonthlyBill(found.monthly_price);
       if (!editingCustomer) {
@@ -168,14 +183,15 @@ export function CustomerModal({
 
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1">এলাকা / জোন *</label>
-              <input
-                type="text"
-                required
-                maxLength={80}
+              <AreaSelectField
+                workspaceId={workspaceId}
                 value={area}
-                onChange={(e) => setArea(e.target.value)}
-                placeholder="যেমন: মিরপুর-১০"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                onChange={setArea}
+                defaultAreas={defaultAreas}
+                workspaceAreas={workspaceAreas}
+                onAreaAdded={onAreaAdded}
+                required
+                emptyLabel="এলাকা নির্বাচন করুন..."
               />
             </div>
 
@@ -203,34 +219,19 @@ export function CustomerModal({
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="sm:col-span-2">
               <label className="block text-sm font-medium text-slate-700 mb-1">প্যাকেজ *</label>
-              {packages.length > 0 ? (
-                <select
-                  value={packageName}
-                  onChange={(e) => handlePackageChange(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-                >
-                  {packages.map((pkg) => (
-                    <option key={pkg.id} value={pkg.name}>
-                      {pkg.name} (৳{pkg.monthly_price})
-                    </option>
-                  ))}
-                  {!packages.some((p) => p.name === packageName) && (
-                    <option value={packageName}>{packageName}</option>
-                  )}
-                </select>
-              ) : (
-                <input
-                  type="text"
-                  required
-                  maxLength={80}
-                  value={packageName}
-                  onChange={(e) => setPackageName(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                />
-              )}
+              <PackageSelectField
+                workspaceId={workspaceId}
+                value={packageName}
+                onChange={handlePackageChange}
+                defaultPackages={defaultPackages}
+                workspacePackages={packages}
+                onPackageAdded={onPackageAdded}
+                required
+                emptyLabel="প্যাকেজ নির্বাচন করুন..."
+              />
             </div>
 
             <div>
