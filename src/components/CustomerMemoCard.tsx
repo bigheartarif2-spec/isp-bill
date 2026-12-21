@@ -108,34 +108,34 @@ export function CustomerMemoCard({
           quad ? 'p-1.5 mb-1.5 text-[9px]' : compact ? 'p-2.5 mb-2.5' : 'p-3 mb-4'
         } ${isPos ? 'space-y-1' : 'grid grid-cols-2 gap-x-3 gap-y-0.5'}`}
       >
-        <div className="truncate">
+        <div className="truncate leading-normal py-px">
           <span className="text-slate-500">নাম: </span>
           <span className="font-bold text-slate-900">{customer.full_name}</span>
         </div>
-        <div className="truncate">
+        <div className="truncate leading-normal py-px">
           <span className="text-slate-500">আইডি: </span>
           <span className="font-mono font-semibold">{customer.customer_code}</span>
         </div>
-        <div className="truncate">
+        <div className="truncate leading-normal py-px">
           <span className="text-slate-500">PPPoE: </span>
           <span className="font-mono font-semibold">{customer.pppoe_username}</span>
         </div>
-        <div className="truncate">
+        <div className="truncate leading-normal py-px">
           <span className="text-slate-500">মোবাইল: </span>
           <span className="font-mono">{customer.mobile}</span>
         </div>
-        <div className="truncate">
+        <div className="truncate leading-normal py-px">
           <span className="text-slate-500">এলাকা: </span>
           <span>{customer.area}</span>
         </div>
-        <div className="truncate">
+        <div className="truncate leading-normal py-px">
           <span className="text-slate-500">স্ট্যাটাস: </span>
           <span className="font-semibold">
             {customer.status === 'active' ? 'চালু' : 'বন্ধ'}
           </span>
         </div>
         {customer.address && (
-          <div className={isPos ? '' : 'col-span-2 truncate'}>
+          <div className={isPos ? 'leading-normal py-px' : 'col-span-2 truncate leading-normal py-px'}>
             <span className="text-slate-500">ঠিকানা: </span>
             <span>{customer.address}</span>
           </div>

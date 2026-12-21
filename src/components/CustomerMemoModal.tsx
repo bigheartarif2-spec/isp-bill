@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { toCanvas } from 'html-to-image';
-import { jsPDF } from 'jspdf';
 import { FileDown, Printer, Receipt, X } from 'lucide-react';
 import { formatMethodBn, formatTaka } from '../lib/api';
 import { fetchPaymentsForModal } from '../lib/firestoreService';
+import { exportMemoNodesToPdf, getLayoutPreviewWidthClass } from '../lib/memoPdf';
 import type { Customer, Payment } from '../types/isp';
 import { CustomerMemoCard, type MemoMode, type MemoPaperSize } from './CustomerMemoCard';
 
@@ -69,8 +68,15 @@ export function CustomerMemoModal({
   const activePayment = payments.find((p) => p.id === selectedPaymentId) || payments[0] || null;
   const isReceiptMode = memoMode === 'receipt' && activePayment !== null;
 
-  function handlePrint() {
+  async function handlePrint() {
     setNotice('');
+    try {
+      if (document.fonts?.ready) {
+        await document.fonts.ready;
+      }
+    } catch {
+      // Proceed even if font readiness check fails
+    }
     const inIframe = window.self !== window.top;
     window.print();
     if (inIframe) {
@@ -86,75 +92,15 @@ export function CustomerMemoModal({
     setGeneratingPdf(true);
     setNotice('');
 
+    const fileName = `memo-${customer.customer_code}-${today}.pdf`;
+
     try {
-      const targetWidth = node.offsetWidth;
-      const targetHeight = node.offsetHeight;
-      const captureOpts = {
-        backgroundColor: '#ffffff',
-        pixelRatio: 2,
-        width: targetWidth,
-        height: targetHeight,
-        style: {
-          margin: '0',
-          boxSizing: 'border-box',
-        },
-      };
-
-      let canvas: HTMLCanvasElement;
-      try {
-        canvas = await toCanvas(node, {
-          ...captureOpts,
-          cacheBust: true,
-        });
-      } catch {
-        canvas = await toCanvas(node, {
-          ...captureOpts,
-          skipFonts: true,
-        });
-      }
-
-      if (paperSize === 'pos80') {
-        const pageWidthMm = 80;
-        const marginMm = 2;
-        const contentWidthMm = pageWidthMm - marginMm * 2;
-        const contentHeightMm = (canvas.height / canvas.width) * contentWidthMm;
-        const pageHeightMm = Math.max(90, contentHeightMm + marginMm * 2);
-
-        const pdf = new jsPDF({
-          orientation: pageHeightMm >= pageWidthMm ? 'portrait' : 'landscape',
-          unit: 'mm',
-          format: [pageWidthMm, pageHeightMm],
-        });
-        pdf.addImage(
-          canvas.toDataURL('image/png'),
-          'PNG',
-          marginMm,
-          marginMm,
-          contentWidthMm,
-          contentHeightMm
-        );
-        pdf.save(`memo-${customer.customer_code}-${today}.pdf`);
-      } else {
-        const pdf = new jsPDF({
-          orientation: 'portrait',
-          unit: 'mm',
-          format: 'a4',
-        });
-        const marginMm = 14;
-        const printableWidthMm = pdf.internal.pageSize.getWidth() - marginMm * 2;
-        const imgHeightMm = (canvas.height / canvas.width) * printableWidthMm;
-        pdf.addImage(
-          canvas.toDataURL('image/png'),
-          'PNG',
-          marginMm,
-          marginMm,
-          printableWidthMm,
-          imgHeightMm
-        );
-        pdf.save(`memo-${customer.customer_code}-${today}.pdf`);
-      }
-
-      setNotice(`PDF মেমো ডাউনলোড সম্পন্ন হয়েছে (memo-${customer.customer_code}-${today}.pdf)।`);
+      await exportMemoNodesToPdf({
+        nodes: [node],
+        layout: paperSize === 'pos80' ? 'pos80' : 'a4_one',
+        fileName,
+      });
+      setNotice(`PDF মেমো ডাউনলোড সম্পন্ন হয়েছে (${fileName})।`);
     } catch (err) {
       setNotice(
         err instanceof Error
@@ -169,7 +115,7 @@ export function CustomerMemoModal({
   return (
     <div
       className={`fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 memo-print-modal ${
-        paperSize === 'pos80' ? 'memo-print-pos80' : 'memo-print-a4'
+        paperSize === 'pos80' ? 'memo-print-pos80' : 'memo-print-a4 memo-print-a4-one'
       }`}
     >
       <div className="bg-white border border-slate-200 rounded-xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden memo-print-dialog">
@@ -293,11 +239,11 @@ export function CustomerMemoModal({
         {/* Printable Memo Area */}
         <div className="p-6 overflow-y-auto bg-slate-100 flex-1 print-overflow-reset memo-print-body">
           <div
-            className={`mx-auto w-full memo-print-paper-wrap ${
-              paperSize === 'pos80' ? 'max-w-[280px]' : 'max-w-[650px]'
-            }`}
+            className={`mx-auto w-full memo-print-paper-wrap ${getLayoutPreviewWidthClass(
+              paperSize === 'pos80' ? 'pos80' : 'a4_one'
+            )}`}
           >
-            <div ref={memoRef} className="m-0 w-full">
+            <div ref={memoRef} className="m-0 w-full bg-white memo-print-sheet bulk-memo-a4-single">
               <CustomerMemoCard
                 customer={customer}
                 today={today}

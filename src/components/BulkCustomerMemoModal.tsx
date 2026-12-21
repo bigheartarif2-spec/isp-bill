@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { toCanvas } from 'html-to-image';
-import { jsPDF } from 'jspdf';
 import { FileDown, Layers, Printer, X } from 'lucide-react';
 import { fetchCustomersForModal, fetchPaymentsForModal } from '../lib/firestoreService';
+import {
+  exportMemoNodesToPdf,
+  getLayoutPreviewWidthClass,
+  type MemoPdfLayout,
+} from '../lib/memoPdf';
 import type { Customer, Payment } from '../types/isp';
 import { CustomerMemoCard, type MemoMode, type MemoPaperSize } from './CustomerMemoCard';
 
@@ -20,7 +23,7 @@ interface BulkCustomerMemoModalProps {
 }
 
 type ScopeMode = 'all' | 'filtered' | 'due';
-type BulkLayout = 'a4_four' | 'a4_two' | 'a4_one' | 'pos80';
+type BulkLayout = MemoPdfLayout;
 
 export function BulkCustomerMemoModal({
   workspaceId,
@@ -125,8 +128,15 @@ export function BulkCustomerMemoModal({
 
   const paperSize: MemoPaperSize = layout === 'pos80' ? 'pos80' : 'a5';
 
-  function handlePrint() {
+  async function handlePrint() {
     setNotice('');
+    try {
+      if (document.fonts?.ready) {
+        await document.fonts.ready;
+      }
+    } catch {
+      // Proceed even if font readiness check fails
+    }
     const inIframe = window.self !== window.top;
     window.print();
     if (inIframe) {
@@ -136,96 +146,28 @@ export function BulkCustomerMemoModal({
     }
   }
 
-  async function captureElement(node: HTMLElement): Promise<HTMLCanvasElement> {
-    const captureOpts = {
-      backgroundColor: '#ffffff',
-      pixelRatio: 1.5,
-      width: node.offsetWidth,
-      height: node.offsetHeight,
-      style: {
-        margin: '0',
-        boxSizing: 'border-box',
-      },
-    };
-    try {
-      return await toCanvas(node, { ...captureOpts, cacheBust: true });
-    } catch {
-      return await toCanvas(node, { ...captureOpts, skipFonts: true });
-    }
-  }
-
   async function handleDownloadAllPdf() {
-    if (pages.length === 0) return;
+    const activeNodes = pageRefs.current
+      .slice(0, pages.length)
+      .filter((el): el is HTMLDivElement => el !== null);
+    if (activeNodes.length === 0) return;
+
     setGeneratingPdf(true);
     setNotice('');
-    setPdfProgress({ current: 0, total: pages.length });
+    setPdfProgress({ current: 0, total: activeNodes.length });
+
+    const fileName = `all-customer-memos-${targetCustomers.length}-${today}.pdf`;
 
     try {
-      let pdf: jsPDF | null = null;
-
-      for (let i = 0; i < pages.length; i += 1) {
-        const node = pageRefs.current[i];
-        if (!node) continue;
-
-        const canvas = await captureElement(node);
-        const imgData = canvas.toDataURL('image/jpeg', 0.92);
-
-        if (layout === 'pos80') {
-          const pageWidthMm = 80;
-          const marginMm = 2;
-          const contentWidthMm = pageWidthMm - marginMm * 2;
-          const contentHeightMm = (canvas.height / canvas.width) * contentWidthMm;
-          const pageHeightMm = Math.max(90, contentHeightMm + marginMm * 2);
-          const orientation = pageHeightMm >= pageWidthMm ? 'portrait' : 'landscape';
-
-          if (!pdf) {
-            pdf = new jsPDF({
-              orientation,
-              unit: 'mm',
-              format: [pageWidthMm, pageHeightMm],
-            });
-          } else {
-            pdf.addPage([pageWidthMm, pageHeightMm], orientation);
-          }
-
-          pdf.addImage(imgData, 'JPEG', marginMm, marginMm, contentWidthMm, contentHeightMm);
-        } else {
-          if (!pdf) {
-            pdf = new jsPDF({
-              orientation: 'portrait',
-              unit: 'mm',
-              format: 'a4',
-            });
-          } else {
-            pdf.addPage('a4', 'portrait');
-          }
-
-          const marginMm = layout === 'a4_four' ? 6 : 10;
-          const printableWidthMm = pdf.internal.pageSize.getWidth() - marginMm * 2;
-          const printableHeightMm = pdf.internal.pageSize.getHeight() - marginMm * 2;
-          const naturalHeightMm = (canvas.height / canvas.width) * printableWidthMm;
-
-          let drawWidthMm = printableWidthMm;
-          let drawHeightMm = naturalHeightMm;
-          if (drawHeightMm > printableHeightMm) {
-            const scale = printableHeightMm / drawHeightMm;
-            drawWidthMm *= scale;
-            drawHeightMm = printableHeightMm;
-          }
-          const offsetX = marginMm + (printableWidthMm - drawWidthMm) / 2;
-          pdf.addImage(imgData, 'JPEG', offsetX, marginMm, drawWidthMm, drawHeightMm);
-        }
-
-        setPdfProgress({ current: i + 1, total: pages.length });
-      }
-
-      if (pdf) {
-        const fileName = `all-customer-memos-${targetCustomers.length}-${today}.pdf`;
-        pdf.save(fileName);
-        setNotice(
-          `মোট ${targetCustomers.length} জন গ্রাহকের মেমো ১টি PDF ফাইলে ডাউনলোড হয়েছে (${fileName})।`
-        );
-      }
+      await exportMemoNodesToPdf({
+        nodes: activeNodes,
+        layout,
+        fileName,
+        onProgress: (current, total) => setPdfProgress({ current, total }),
+      });
+      setNotice(
+        `মোট ${targetCustomers.length} জন গ্রাহকের মেমো ১টি PDF ফাইলে ডাউনলোড হয়েছে (${fileName})।`
+      );
     } catch (err) {
       setNotice(
         err instanceof Error
@@ -238,11 +180,18 @@ export function BulkCustomerMemoModal({
     }
   }
 
+  const printModalLayoutClass =
+    layout === 'pos80'
+      ? 'memo-print-pos80'
+      : layout === 'a4_four'
+      ? 'memo-print-a4 memo-print-a4-four'
+      : layout === 'a4_two'
+      ? 'memo-print-a4 memo-print-a4-two'
+      : 'memo-print-a4 memo-print-a4-one';
+
   return (
     <div
-      className={`fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 memo-print-modal ${
-        layout === 'pos80' ? 'memo-print-pos80' : 'memo-print-a4'
-      }`}
+      className={`fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 memo-print-modal ${printModalLayoutClass}`}
     >
       <div className="bg-white border border-slate-200 rounded-xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden memo-print-dialog">
         {/* Header (Hidden on Print) */}
@@ -442,9 +391,7 @@ export function BulkCustomerMemoModal({
               return (
                 <div
                   key={`${chunk.map((c) => c.id).join('-')}-${layout}`}
-                  className={`mx-auto w-full memo-print-paper-wrap ${
-                    isPos ? 'max-w-[280px]' : isQuad ? 'max-w-[780px]' : 'max-w-[680px]'
-                  } ${
+                  className={`mx-auto w-full memo-print-paper-wrap ${getLayoutPreviewWidthClass(layout)} ${
                     !isLastPage ? (isPos ? 'bulk-memo-pos-break' : 'bulk-memo-page-break') : ''
                   }`}
                 >
@@ -452,11 +399,13 @@ export function BulkCustomerMemoModal({
                     ref={(el) => {
                       pageRefs.current[pageIndex] = el;
                     }}
-                    className={`bg-white ${
+                    className={`bg-white memo-print-sheet ${
                       isQuad
-                        ? 'p-2.5 grid grid-cols-2 gap-3 border border-slate-200 bulk-memo-a4-sheet bulk-memo-a4-quad'
+                        ? 'p-2.5 grid grid-cols-2 gap-3 items-start border border-slate-200 shadow-sm bulk-memo-a4-sheet bulk-memo-a4-quad'
                         : layout === 'a4_two'
-                        ? 'p-3 space-y-4 border border-slate-200 bulk-memo-a4-sheet'
+                        ? 'p-3 space-y-4 border border-slate-200 shadow-sm bulk-memo-a4-sheet'
+                        : layout === 'a4_one'
+                        ? 'p-2 border border-slate-200 shadow-sm bulk-memo-a4-single'
                         : ''
                     }`}
                   >
