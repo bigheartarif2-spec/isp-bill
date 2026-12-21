@@ -2,17 +2,22 @@ import { useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
 import { AreaSelectField } from './AreaSelectField';
 import { PackageSelectField } from './PackageSelectField';
+import { PopSelectField } from './PopSelectField';
 import { saveCustomerRecord } from '../lib/firestoreService';
-import type { AreaItem, Customer, PackageItem } from '../types/isp';
+import type { AreaItem, Customer, PackageItem, PopItem, UserInfo } from '../types/isp';
 
 interface CustomerModalProps {
   workspaceId: string;
+  currentUser?: UserInfo;
   defaultPackages: PackageItem[];
   packages: PackageItem[];
   onPackageAdded: (pkg: PackageItem) => void;
   defaultAreas: AreaItem[];
   workspaceAreas: AreaItem[];
   onAreaAdded: (area: AreaItem) => void;
+  defaultPops: PopItem[];
+  workspacePops: PopItem[];
+  onPopAdded: (pop: PopItem) => void;
   today: string;
   editingCustomer: Customer | null;
   onClose: () => void;
@@ -21,12 +26,16 @@ interface CustomerModalProps {
 
 export function CustomerModal({
   workspaceId,
+  currentUser,
   defaultPackages,
   packages,
   onPackageAdded,
   defaultAreas,
   workspaceAreas,
   onAreaAdded,
+  defaultPops,
+  workspacePops,
+  onPopAdded,
   today,
   editingCustomer,
   onClose,
@@ -39,6 +48,7 @@ export function CustomerModal({
   const [fullName, setFullName] = useState(editingCustomer?.full_name ?? '');
   const [mobile, setMobile] = useState(editingCustomer?.mobile ?? '');
   const [area, setArea] = useState(editingCustomer?.area ?? '');
+  const [pop, setPop] = useState(editingCustomer?.pop ?? '');
   const [address, setAddress] = useState(editingCustomer?.address ?? '');
   const [packageName, setPackageName] = useState(
     editingCustomer?.package_name ?? defaultPkg?.name ?? ''
@@ -83,6 +93,7 @@ export function CustomerModal({
           full_name: fullName,
           mobile,
           area,
+          pop,
           address,
           package_name: packageName,
           monthly_bill: monthlyBill,
@@ -91,7 +102,8 @@ export function CustomerModal({
           status,
           notes,
         },
-        editingCustomer?.id
+        editingCustomer?.id,
+        currentUser
       );
       onSaved(msg);
     } catch (err) {
@@ -196,6 +208,20 @@ export function CustomerModal({
             </div>
 
             <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">POP (ঐচ্ছিক)</label>
+              <PopSelectField
+                workspaceId={workspaceId}
+                value={pop}
+                onChange={setPop}
+                defaultPops={defaultPops}
+                workspacePops={workspacePops}
+                onPopAdded={onPopAdded}
+                allowEmpty
+                emptyLabel="POP নির্বাচন করুন (ঐচ্ছিক)..."
+              />
+            </div>
+
+            <div>
               <label className="block text-sm font-medium text-slate-700 mb-1">PPPoE পাসওয়ার্ড</label>
               <input
                 type="text"
@@ -205,18 +231,18 @@ export function CustomerModal({
                 className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
-          </div>
 
-          <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">বিস্তারিত ঠিকানা</label>
-            <input
-              type="text"
-              maxLength={240}
-              value={address}
-              onChange={(e) => setAddress(e.target.value)}
-              placeholder="বাসা নং, রোড নং, ফ্ল্যাট..."
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
+            <div className="sm:col-span-2">
+              <label className="block text-sm font-medium text-slate-700 mb-1">বিস্তারিত ঠিকানা</label>
+              <input
+                type="text"
+                maxLength={240}
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                placeholder="বাসা নং, রোড নং, ফ্ল্যাট..."
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

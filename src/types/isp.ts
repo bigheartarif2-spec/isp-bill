@@ -59,6 +59,7 @@ export interface Customer {
   full_name: string;
   mobile: string;
   area: string;
+  pop?: string;
   address: string;
   package_name: string;
   monthly_bill: number;
@@ -68,6 +69,7 @@ export interface Customer {
   mikrotik_synced: number;
   last_mikrotik_error: string;
   notes: string;
+  last_billed_month?: string;
   created_at: string;
   updated_at: string;
 }
@@ -87,6 +89,10 @@ export interface Payment {
   pppoe_username: string;
   full_name: string;
   amount: number;
+  discount?: number;
+  is_partial?: boolean;
+  area?: string;
+  pop?: string;
   method: 'Cash' | 'bKash' | 'Nagad';
   previous_balance: number;
   new_balance: number;
@@ -95,6 +101,88 @@ export interface Payment {
   collected_by: string;
   note: string;
   paid_at: string;
+}
+
+export interface BillingRunItem {
+  id: string;
+  month: string;
+  billed_count: number;
+  skipped_count: number;
+  total_amount: number;
+  include_disabled: boolean;
+  run_by: string;
+  created_at: string;
+}
+
+export type ExpenseCategory =
+  | 'bandwidth'
+  | 'salary'
+  | 'fiber_onu'
+  | 'rent'
+  | 'electricity'
+  | 'other';
+
+export interface ExpenseItem {
+  id: string;
+  title: string;
+  category: ExpenseCategory;
+  amount: number;
+  expense_date: string;
+  month_key: string;
+  note: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type InventoryCategory =
+  | 'router'
+  | 'onu'
+  | 'fiber_cable'
+  | 'patch_cord'
+  | 'media_converter'
+  | 'splitter'
+  | 'other';
+
+export type InventoryStatus = 'in_stock' | 'assigned' | 'faulty';
+
+export interface InventoryItem {
+  id: string;
+  name: string;
+  category: InventoryCategory;
+  quantity: number;
+  unit: string;
+  unit_cost: number;
+  assigned_to: string;
+  pop: string;
+  status: InventoryStatus;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type ActivityLogAction =
+  | 'bill_collect'
+  | 'bill_generate'
+  | 'customer_create'
+  | 'customer_update'
+  | 'customer_delete'
+  | 'expense_create'
+  | 'expense_update'
+  | 'expense_delete'
+  | 'inventory_create'
+  | 'inventory_update'
+  | 'inventory_delete';
+
+export interface ActivityLogItem {
+  id: string;
+  action: ActivityLogAction;
+  summary: string;
+  target_name: string;
+  actor_name: string;
+  actor_role: 'super_admin' | 'owner' | 'staff';
+  actor_uid: string;
+  created_at: string;
 }
 
 export interface PackageItem {
@@ -107,6 +195,12 @@ export interface PackageItem {
 }
 
 export interface AreaItem {
+  id: string;
+  name: string;
+  source: 'default' | 'workspace';
+}
+
+export interface PopItem {
   id: string;
   name: string;
   source: 'default' | 'workspace';
@@ -126,6 +220,7 @@ export interface DashboardData {
   expiringToday: Customer[];
   recentPayments: Payment[];
   areas: string[];
+  pops?: string[];
   company: {
     company_name: string;
     company_address: string;

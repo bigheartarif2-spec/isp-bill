@@ -1,7 +1,119 @@
+import crypto from 'crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'gen-lang-client-0003815375';
+const SUPER_ADMIN_EMAIL = (process.env.SUPER_ADMIN_EMAIL || 'bigheart.arif2@gmail.com').trim().toLowerCase();
+const FIREBASE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+let cachedCerts: { map: Record<string, string>; expiresAt: number } | null = null;
+
+async function getFirebasePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (!forceRefresh && cachedCerts && cachedCerts.expiresAt > now) {
+    return cachedCerts.map;
+  }
+  const resp = await fetch(FIREBASE_CERTS_URL);
+  if (!resp.ok) {
+    throw new Error('Firebase পাবলিক সার্টিফিকেট লোড করা যায়নি।');
+  }
+  const cacheControl = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Math.max(60, Math.min(86400, Number(maxAgeMatch[1]))) : 3600;
+  const map = (await resp.json()) as Record<string, string>;
+  cachedCerts = { map, expiresAt: now + maxAgeSec * 1000 };
+  return map;
+}
+
+function decodeBase64UrlJson<T>(segment: string): T {
+  const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized.padEnd(normalized.length + ((4 - (normalized.length % 4)) % 4), '=');
+  return JSON.parse(Buffer.from(padded, 'base64').toString('utf8')) as T;
+}
+
+async function verifySuperAdminRequest(
+  req: IncomingMessage
+): Promise<{ ok: true; uid: string; email: string } | { ok: false; status: number; error: string }> {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
+    return { ok: false, status: 401, error: 'লগইন সেশন পাওয়া যায়নি। অনুগ্রহ করে আবার সাইন-ইন করুন।' };
+  }
+  const token = authHeader.slice(7).trim();
+  const parts = token.split('.');
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+    return { ok: false, status: 401, error: 'অবৈধ অথেনটিকেশন টোকেন।' };
+  }
+
+  let header: { alg?: unknown; kid?: unknown };
+  let payload: {
+    iss?: unknown;
+    aud?: unknown;
+    sub?: unknown;
+    exp?: unknown;
+    iat?: unknown;
+    auth_time?: unknown;
+    email?: unknown;
+    email_verified?: unknown;
+  };
+  try {
+    header = decodeBase64UrlJson(parts[0]);
+    payload = decodeBase64UrlJson(parts[1]);
+  } catch {
+    return { ok: false, status: 401, error: 'টোকেন পড়া যায়নি।' };
+  }
+
+  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
+    return { ok: false, status: 401, error: 'অসমর্থিত টোকেন ফরম্যাট।' };
+  }
+
+  let certs = await getFirebasePublicCerts(false);
+  let cert = certs[header.kid];
+  if (!cert) {
+    certs = await getFirebasePublicCerts(true);
+    cert = certs[header.kid];
+  }
+  if (!cert) {
+    return { ok: false, status: 401, error: 'টোকেন সার্টিফিকেট যাচাই করা যায়নি।' };
+  }
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${parts[0]}.${parts[1]}`);
+  verifier.end();
+  const sigNormalized = parts[2].replace(/-/g, '+').replace(/_/g, '/');
+  const sigBuf = Buffer.from(
+    sigNormalized.padEnd(sigNormalized.length + ((4 - (sigNormalized.length % 4)) % 4), '='),
+    'base64'
+  );
+  if (!verifier.verify(cert, sigBuf)) {
+    return { ok: false, status: 401, error: 'টোকেনের স্বাক্ষর সঠিক নয়।' };
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expectedIss = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
+  if (
+    payload.iss !== expectedIss ||
+    payload.aud !== FIREBASE_PROJECT_ID ||
+    typeof payload.sub !== 'string' ||
+    !payload.sub ||
+    payload.sub.length > 128 ||
+    typeof payload.exp !== 'number' ||
+    payload.exp <= nowSec ||
+    typeof payload.iat !== 'number' ||
+    payload.iat > nowSec + 60 ||
+    (typeof payload.auth_time === 'number' && payload.auth_time > nowSec + 60)
+  ) {
+    return { ok: false, status: 401, error: 'সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে আবার সাইন-ইন করুন।' };
+  }
+
+  const email = typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : '';
+  if (payload.email_verified !== true || email !== SUPER_ADMIN_EMAIL) {
+    return { ok: false, status: 403, error: 'শুধুমাত্র সুপার অ্যাডমিন PDF ইমপোর্ট ব্যবহার করতে পারবেন।' };
+  }
+
+  return { ok: true, uid: payload.sub, email };
+}
 
 interface VercelRequest extends IncomingMessage {
   body?: unknown;
@@ -158,6 +270,12 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
   }
 
   try {
+    const authResult = await verifySuperAdminRequest(req);
+    if (!authResult.ok) {
+      sendJson(res, authResult.status, { error: authResult.error });
+      return;
+    }
+
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       sendJson(res, 500, {

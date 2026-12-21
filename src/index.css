@@ -456,6 +456,18 @@
     padding: 10px !important;
   }
 
+  .bulk-memo-a4-quad {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 3mm !important;
+    align-items: start !important;
+  }
+
+  .bulk-memo-a4-quad .memo-print-paper {
+    border: 1px solid #cbd5e1 !important;
+    padding: 6px !important;
+  }
+
   .bulk-memo-pos-break {
     padding-bottom: 5mm !important;
     margin-bottom: 4mm !important;

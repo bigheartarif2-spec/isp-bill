@@ -18,12 +18,21 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import type {
+  ActivityLogAction,
+  ActivityLogItem,
   AreaItem,
+  BillingRunItem,
   Customer,
   CustomerCounts,
   DashboardData,
+  ExpenseCategory,
+  ExpenseItem,
+  InventoryCategory,
+  InventoryItem,
+  InventoryStatus,
   PackageItem,
   Payment,
+  PopItem,
   RouterSettings,
   StaffPermissions,
   UserInfo,
@@ -166,6 +175,7 @@ function mapCustomerDoc(id: string, data: Record<string, unknown>): Customer {
     full_name: String(data.fullName ?? ''),
     mobile: String(data.mobile ?? ''),
     area: String(data.area ?? ''),
+    pop: String(data.pop ?? '').trim(),
     address: String(data.address ?? ''),
     package_name: String(data.packageName ?? ''),
     monthly_bill: Number(data.monthlyBill ?? 0),
@@ -175,6 +185,7 @@ function mapCustomerDoc(id: string, data: Record<string, unknown>): Customer {
     mikrotik_synced: 1,
     last_mikrotik_error: '',
     notes: String(data.notes ?? ''),
+    last_billed_month: String(data.lastBilledMonth ?? ''),
     created_at: timestampToIso(data.createdAt),
     updated_at: timestampToIso(data.updatedAt),
   };
@@ -207,6 +218,10 @@ function mapPaymentDoc(id: string, data: Record<string, unknown>): Payment {
     pppoe_username: String(data.pppoeUsername ?? ''),
     full_name: String(data.fullName ?? ''),
     amount: Number(data.amount ?? 0),
+    discount: Number(data.discount ?? 0),
+    is_partial: Boolean(data.isPartial ?? false),
+    area: String(data.area ?? '').trim(),
+    pop: String(data.pop ?? '').trim(),
     method,
     previous_balance: Number(data.previousBalance ?? 0),
     new_balance: Number(data.newBalance ?? 0),
@@ -790,26 +805,97 @@ export function computeCustomerCounts(allCustomers: Customer[], today: string): 
   };
 }
 
+function addDaysToYmd(ymd: string, days: number): string {
+  const parts = ymd.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return ymd;
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + days));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    dt.getUTCDate()
+  ).padStart(2, '0')}`;
+}
+
+export type CustomerSortOption =
+  | 'newest'
+  | 'oldest'
+  | 'name_asc'
+  | 'due_desc'
+  | 'expiry_asc'
+  | 'expiry_desc'
+  | 'bill_desc';
+
+export interface CustomerListExtraFilters {
+  packageFilter?: string;
+  balanceFilter?: string;
+  expiryFilter?: string;
+  sortBy?: CustomerSortOption;
+}
+
 export function filterCustomerList(
   allCustomers: Customer[],
   today: string,
   searchQuery: string,
   areaFilter: string,
-  statusFilter: string
+  statusFilter: string,
+  popFilter = 'all',
+  extra?: CustomerListExtraFilters
 ): Customer[] {
   const q = searchQuery.trim().toLowerCase();
-  return allCustomers.filter((c) => {
+  const packageFilter = extra?.packageFilter ?? 'all';
+  const balanceFilter = extra?.balanceFilter ?? 'all';
+  const expiryFilter = extra?.expiryFilter ?? 'all';
+  const sortBy = extra?.sortBy ?? 'newest';
+
+  const plus3 = expiryFilter === 'expiring_3d' ? addDaysToYmd(today, 3) : '';
+  const plus7 = expiryFilter === 'expiring_7d' ? addDaysToYmd(today, 7) : '';
+
+  const filtered = allCustomers.filter((c) => {
+    if (packageFilter !== 'all' && c.package_name !== packageFilter) return false;
     if (areaFilter !== 'all' && c.area !== areaFilter) return false;
+    if (popFilter !== 'all' && (c.pop || '').trim() !== popFilter) return false;
+
     if (statusFilter === 'active' && c.status !== 'active') return false;
     if (statusFilter === 'disabled' && c.status !== 'disabled') return false;
     if (statusFilter === 'due' && c.balance >= 0) return false;
     if (statusFilter === 'expiring_today' && c.expiry_date > today) return false;
+
+    if (balanceFilter === 'due' && c.balance >= 0) return false;
+    if (balanceFilter === 'paid' && c.balance !== 0) return false;
+    if (balanceFilter === 'advance' && c.balance <= 0) return false;
+
+    if (expiryFilter === 'expired' && c.expiry_date >= today) return false;
+    if (expiryFilter === 'expiring_today' && c.expiry_date !== today) return false;
+    if (expiryFilter === 'expiring_3d' && (c.expiry_date < today || c.expiry_date > plus3)) return false;
+    if (expiryFilter === 'expiring_7d' && (c.expiry_date < today || c.expiry_date > plus7)) return false;
+    if (expiryFilter === 'valid' && c.expiry_date <= today) return false;
+
     if (q) {
-      const hay = `${c.customer_code} ${c.pppoe_username} ${c.full_name} ${c.mobile} ${c.area} ${c.address}`.toLowerCase();
+      const hay = `${c.customer_code} ${c.pppoe_username} ${c.full_name} ${c.mobile} ${c.area} ${
+        c.pop || ''
+      } ${c.address} ${c.package_name} ${c.notes || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
+
+  if (sortBy === 'oldest') {
+    return [...filtered].sort((a, b) => a.created_at.localeCompare(b.created_at));
+  }
+  if (sortBy === 'name_asc') {
+    return [...filtered].sort((a, b) => a.full_name.localeCompare(b.full_name, 'bn'));
+  }
+  if (sortBy === 'due_desc') {
+    return [...filtered].sort((a, b) => a.balance - b.balance);
+  }
+  if (sortBy === 'expiry_asc') {
+    return [...filtered].sort((a, b) => a.expiry_date.localeCompare(b.expiry_date));
+  }
+  if (sortBy === 'expiry_desc') {
+    return [...filtered].sort((a, b) => b.expiry_date.localeCompare(a.expiry_date));
+  }
+  if (sortBy === 'bill_desc') {
+    return [...filtered].sort((a, b) => b.monthly_bill - a.monthly_bill);
+  }
+  return [...filtered].sort((a, b) => b.created_at.localeCompare(a.created_at));
 }
 
 export interface WorkspaceSnapshotData {
@@ -820,6 +906,8 @@ export interface WorkspaceSnapshotData {
   packages: PackageItem[];
   defaultAreas: AreaItem[];
   workspaceAreas: AreaItem[];
+  defaultPops: PopItem[];
+  workspacePops: PopItem[];
   allPayments: Payment[];
 }
 
@@ -868,10 +956,12 @@ export async function fetchWorkspaceSnapshot(
     }
   }
 
-  const [defaultPackages, defaultAreas, workspaceAreas] = await Promise.all([
+  const [defaultPackages, defaultAreas, workspaceAreas, defaultPops, workspacePops] = await Promise.all([
     fetchDefaultPackages(),
     fetchDefaultAreas(),
     fetchWorkspaceAreas(workspaceId),
+    fetchDefaultPops(),
+    fetchWorkspacePops(workspaceId),
   ]);
 
   let allPayments: Payment[] = [];
@@ -911,6 +1001,18 @@ export async function fetchWorkspaceSnapshot(
   }
   const areas = Array.from(areasSet).sort((a, b) => a.localeCompare(b, 'bn'));
 
+  const popsSet = new Set<string>();
+  for (const p of defaultPops) {
+    if (p.name.trim()) popsSet.add(p.name.trim());
+  }
+  for (const p of workspacePops) {
+    if (p.name.trim()) popsSet.add(p.name.trim());
+  }
+  for (const c of allCustomers) {
+    if ((c.pop || '').trim()) popsSet.add((c.pop || '').trim());
+  }
+  const pops = Array.from(popsSet).sort((a, b) => a.localeCompare(b, 'bn'));
+
   const summaryHidden = !can('view_dashboard_summary');
 
   return {
@@ -928,6 +1030,7 @@ export async function fetchWorkspaceSnapshot(
       expiringToday,
       recentPayments: allPayments.slice(0, 8),
       areas,
+      pops,
       company: {
         company_name: String(wsData.companyName || wsData.name || DEFAULT_COMPANY_NAME),
         company_address: String(wsData.companyAddress || DEFAULT_COMPANY_ADDRESS),
@@ -940,6 +1043,8 @@ export async function fetchWorkspaceSnapshot(
     packages,
     defaultAreas,
     workspaceAreas,
+    defaultPops,
+    workspacePops,
     allPayments,
   };
 }
@@ -990,6 +1095,7 @@ export interface CustomerMutationInput {
   full_name: string;
   mobile: string;
   area: string;
+  pop?: string;
   address: string;
   package_name: string;
   monthly_bill: number;
@@ -1002,7 +1108,8 @@ export interface CustomerMutationInput {
 export async function saveCustomerRecord(
   workspaceId: string,
   input: CustomerMutationInput,
-  editingId?: string
+  editingId?: string,
+  actorUser?: UserInfo
 ): Promise<string> {
   const today = getTodayDhakaYmd();
   const autoCode = `ISP-${Date.now().toString().slice(-6)}`;
@@ -1013,6 +1120,7 @@ export async function saveCustomerRecord(
     fullName: truncateStr(input.full_name, 120),
     mobile: truncateStr(input.mobile, 32),
     area: truncateStr(input.area, 80, 'সাধারণ'),
+    pop: truncateStr(input.pop, 80, ''),
     address: truncateStr(input.address, 240, ''),
     packageName: truncateStr(input.package_name, 80, '30Mbps-Mac'),
     monthlyBill: Math.max(0, Number(input.monthly_bill) || 0),
@@ -1033,6 +1141,13 @@ export async function saveCustomerRecord(
         ...payload,
         updatedAt: serverTimestamp(),
       });
+      void logWorkspaceActivity({
+        workspaceId,
+        action: 'customer_update',
+        targetName: payload.fullName,
+        summary: `${payload.fullName} (${payload.pppoeUsername}) এর তথ্য আপডেট করেছেন`,
+        actorUser,
+      });
       return 'গ্রাহকের তথ্য সফলভাবে আপডেট হয়েছে।';
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, docPath);
@@ -1052,6 +1167,13 @@ export async function saveCustomerRecord(
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
+      void logWorkspaceActivity({
+        workspaceId,
+        action: 'customer_create',
+        targetName: payload.fullName,
+        summary: `নতুন গ্রাহক ${payload.fullName} (${payload.pppoeUsername}) যুক্ত করেছেন`,
+        actorUser,
+      });
       return 'নতুন গ্রাহক সফলভাবে যুক্ত হয়েছে।';
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, docPath);
@@ -1059,7 +1181,12 @@ export async function saveCustomerRecord(
   }
 }
 
-export async function deleteCustomerRecord(workspaceId: string, customerId: string): Promise<string> {
+export async function deleteCustomerRecord(
+  workspaceId: string,
+  customerId: string,
+  customerName?: string,
+  actorUser?: UserInfo
+): Promise<string> {
   const docPath = `workspaces/${workspaceId}/customers/${customerId}`;
   try {
     await runTransaction(db, async (tx) => {
@@ -1072,6 +1199,13 @@ export async function deleteCustomerRecord(workspaceId: string, customerId: stri
         customerCount: Math.max(0, currentCount - 1),
         updatedAt: serverTimestamp(),
       });
+    });
+    void logWorkspaceActivity({
+      workspaceId,
+      action: 'customer_delete',
+      targetName: customerName || customerId,
+      summary: `গ্রাহক ${customerName || customerId} মুছে ফেলেছেন`,
+      actorUser,
     });
     return 'গ্রাহক তালিকা থেকে মুছে ফেলা হয়েছে।';
   } catch (error) {
@@ -1140,6 +1274,8 @@ export async function collectBillRecord(
   customer: Customer,
   payload: {
     amount: number;
+    discount?: number;
+    isPartial?: boolean;
     method: 'Cash' | 'bKash' | 'Nagad';
     extendMonth: boolean;
     customNewExpiry: string;
@@ -1153,20 +1289,23 @@ export async function collectBillRecord(
     throw new Error('অ্যাকাউন্ট সেশন পাওয়া যায়নি।');
   }
 
-  const amount = Number(payload.amount);
-  if (!Number.isFinite(amount) || amount <= 0) {
-    throw new Error('জমার পরিমাণ অবশ্যই ১ টাকা বা তার বেশি হতে হবে।');
+  const amount = Math.max(0, Number(payload.amount) || 0);
+  const discount = Math.max(0, Number(payload.discount) || 0);
+  const totalSettled = amount + discount;
+  if (totalSettled <= 0) {
+    throw new Error('জমা বা ছাড়ের পরিমাণ অবশ্যই ১ টাকা বা তার বেশি হতে হবে।');
   }
 
   const today = getTodayDhakaYmd();
   const previousBalance = Number(customer.balance) || 0;
-  const newBalance = previousBalance + amount;
+  const newBalance = previousBalance + totalSettled;
   const previousExpiry = normalizeYmd(customer.expiry_date, today);
   const newExpiry = payload.extendMonth
     ? normalizeYmd(payload.customNewExpiry, previousExpiry)
     : previousExpiry;
   const nextStatus: 'active' | 'disabled' =
     customer.status === 'disabled' && payload.reEnableStatus ? 'active' : customer.status;
+  const isPartial = Boolean(payload.isPartial);
 
   const payId = makeDocId('pay');
   const payPath = `workspaces/${workspaceId}/payments/${payId}`;
@@ -1186,6 +1325,10 @@ export async function collectBillRecord(
       pppoeUsername: truncateStr(customer.pppoe_username, 80),
       fullName: truncateStr(customer.full_name, 120),
       amount,
+      discount,
+      isPartial,
+      area: truncateStr(customer.area, 80, ''),
+      pop: truncateStr(customer.pop, 80, ''),
       method: payload.method,
       previousBalance,
       newBalance,
@@ -1202,7 +1345,21 @@ export async function collectBillRecord(
       updatedAt: serverTimestamp(),
     });
     await batch.commit();
-    return `${customer.full_name}-এর ৳${amount.toLocaleString('en-US')} বিল আদায় সফল হয়েছে।`;
+
+    const parts: string[] = [`৳${amount.toLocaleString('en-US')}`];
+    if (discount > 0) parts.push(`ছাড় ৳${discount.toLocaleString('en-US')}`);
+    if (isPartial) parts.push('আংশিক');
+    void logWorkspaceActivity({
+      workspaceId,
+      action: 'bill_collect',
+      targetName: customer.full_name,
+      summary: `${customer.full_name}-এর বিল আদায় (${parts.join(', ')})`,
+      actorUser: collectorUser,
+    });
+
+    const discountText = discount > 0 ? ` (ছাড় ৳${discount.toLocaleString('en-US')})` : '';
+    const partialText = isPartial ? ' [আংশিক]' : '';
+    return `${customer.full_name}-এর ৳${amount.toLocaleString('en-US')} বিল আদায় সফল হয়েছে${discountText}${partialText}।`;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, payPath);
   }
@@ -1511,6 +1668,116 @@ export async function deleteWorkspaceArea(workspaceId: string, areaId: string): 
     await deleteDoc(doc(db, 'workspaces', workspaceId, 'areas', areaId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, areaPath);
+  }
+}
+
+function mapPopDoc(
+  id: string,
+  data: Record<string, unknown>,
+  source: 'default' | 'workspace'
+): PopItem {
+  return {
+    id,
+    name: String(data.name ?? '').trim(),
+    source,
+  };
+}
+
+export async function fetchDefaultPops(): Promise<PopItem[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'defaultPops'), limit(200)));
+    return snap.docs
+      .map((d) => mapPopDoc(d.id, d.data(), 'default'))
+      .filter((p) => p.name.length > 0)
+      .sort((a, b) => a.name.localeCompare(b.name, 'bn'));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'defaultPops');
+  }
+}
+
+export async function fetchWorkspacePops(workspaceId: string): Promise<PopItem[]> {
+  const popsPath = `workspaces/${workspaceId}/pops`;
+  try {
+    const snap = await getDocs(query(collection(db, 'workspaces', workspaceId, 'pops'), limit(200)));
+    return snap.docs
+      .map((d) => mapPopDoc(d.id, d.data(), 'workspace'))
+      .filter((p) => p.name.length > 0)
+      .sort((a, b) => a.name.localeCompare(b.name, 'bn'));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, popsPath);
+  }
+}
+
+export async function addDefaultPopBySuperAdmin(name: string): Promise<PopItem> {
+  const cleanName = truncateStr(name, 80);
+  if (!cleanName) {
+    throw new Error('অনুগ্রহ করে POP-এর নাম লিখুন।');
+  }
+  const existing = await fetchDefaultPops();
+  const duplicate = existing.find((p) => p.name.toLowerCase() === cleanName.toLowerCase());
+  if (duplicate) {
+    return duplicate;
+  }
+  const popId = makeDocId('pop');
+  const popPath = `defaultPops/${popId}`;
+  try {
+    await setDoc(doc(db, 'defaultPops', popId), {
+      name: cleanName,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return { id: popId, name: cleanName, source: 'default' };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, popPath);
+  }
+}
+
+export async function deleteDefaultPopBySuperAdmin(popId: string): Promise<void> {
+  const popPath = `defaultPops/${popId}`;
+  try {
+    await deleteDoc(doc(db, 'defaultPops', popId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, popPath);
+  }
+}
+
+export async function addWorkspacePop(workspaceId: string, name: string): Promise<PopItem> {
+  const cleanName = truncateStr(name, 80);
+  if (!cleanName) {
+    throw new Error('অনুগ্রহ করে POP-এর নাম লিখুন।');
+  }
+  const [defaultPops, workspacePops] = await Promise.all([
+    fetchDefaultPops(),
+    fetchWorkspacePops(workspaceId),
+  ]);
+  const existingDefault = defaultPops.find((p) => p.name.toLowerCase() === cleanName.toLowerCase());
+  if (existingDefault) {
+    return existingDefault;
+  }
+  const existingCustom = workspacePops.find((p) => p.name.toLowerCase() === cleanName.toLowerCase());
+  if (existingCustom) {
+    return existingCustom;
+  }
+  const popId = makeDocId('pop');
+  const popPath = `workspaces/${workspaceId}/pops/${popId}`;
+  try {
+    await setDoc(doc(db, 'workspaces', workspaceId, 'pops', popId), {
+      name: cleanName,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return { id: popId, name: cleanName, source: 'workspace' };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, popPath);
+  }
+}
+
+export async function deleteWorkspacePop(workspaceId: string, popId: string): Promise<void> {
+  const popPath = `workspaces/${workspaceId}/pops/${popId}`;
+  try {
+    await deleteDoc(doc(db, 'workspaces', workspaceId, 'pops', popId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, popPath);
   }
 }
 
@@ -2036,15 +2303,19 @@ export interface BackupSnapshot {
     company_phone?: string;
   };
   packages: unknown[];
+  areas?: unknown[];
+  pops?: unknown[];
   customers: unknown[];
   payments: unknown[];
 }
 
 export async function exportWorkspaceBackup(workspaceId: string): Promise<BackupSnapshot> {
   try {
-    const [wsSnap, pkgSnap, custSnap, paySnap] = await Promise.all([
+    const [wsSnap, pkgSnap, areaSnap, popSnap, custSnap, paySnap] = await Promise.all([
       getDoc(doc(db, 'workspaces', workspaceId)),
       getDocs(query(collection(db, 'workspaces', workspaceId, 'packages'), limit(200))),
+      getDocs(query(collection(db, 'workspaces', workspaceId, 'areas'), limit(200))),
+      getDocs(query(collection(db, 'workspaces', workspaceId, 'pops'), limit(200))),
       getDocs(query(collection(db, 'workspaces', workspaceId, 'customers'), limit(2000))),
       getDocs(
         query(collection(db, 'workspaces', workspaceId, 'payments'), orderBy('createdAt', 'desc'), limit(2000))
@@ -2053,7 +2324,7 @@ export async function exportWorkspaceBackup(workspaceId: string): Promise<Backup
 
     const ws = wsSnap.exists() ? wsSnap.data() : {};
     return {
-      version: '2.0-firebase',
+      version: '2.2-firebase',
       exported_at: new Date().toISOString(),
       company: {
         company_name: String(ws.companyName || ws.name || DEFAULT_COMPANY_NAME),
@@ -2061,6 +2332,8 @@ export async function exportWorkspaceBackup(workspaceId: string): Promise<Backup
         company_phone: String(ws.companyPhone || DEFAULT_COMPANY_PHONE),
       },
       packages: pkgSnap.docs.map((d) => mapPackageDoc(d.id, d.data())),
+      areas: areaSnap.docs.map((d) => mapAreaDoc(d.id, d.data(), 'workspace')),
+      pops: popSnap.docs.map((d) => mapPopDoc(d.id, d.data(), 'workspace')),
       customers: custSnap.docs.map((d) => mapCustomerDoc(d.id, d.data())),
       payments: paySnap.docs.map((d) => mapPaymentDoc(d.id, d.data())),
     };
@@ -2081,11 +2354,17 @@ export async function restoreWorkspaceBackup(
   if (!uid) throw new Error('অ্যাকাউন্ট সেশন পাওয়া যায়নি।');
 
   const today = getTodayDhakaYmd();
+  const hasAreas = Array.isArray(snapshot.areas);
+  const hasPops = Array.isArray(snapshot.pops);
 
   try {
-    // 1. Delete existing packages, customers, payments in chunks
+    // 1. Delete existing collections in chunks (only wipe areas/pops if backup includes them)
+    const subcollectionsToReset = ['packages'];
+    if (hasAreas) subcollectionsToReset.push('areas');
+    if (hasPops) subcollectionsToReset.push('pops');
+    subcollectionsToReset.push('customers', 'payments');
     const deleteRefs = [];
-    for (const sub of ['packages', 'customers', 'payments']) {
+    for (const sub of subcollectionsToReset) {
       const snap = await getDocs(collection(db, 'workspaces', workspaceId, sub));
       for (const d of snap.docs) {
         deleteRefs.push(d.ref);
@@ -2099,9 +2378,10 @@ export async function restoreWorkspaceBackup(
       await batch.commit();
     }
 
-    // 2. Prepare writes with deterministic mapping from old customer IDs
+    // 2. Prepare Phase 1 writes (packages, areas, customers) so all customers exist before payments
     const oldToNewCustomerId = new Map<string, string>();
-    const writes: Array<() => { ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [];
+    const primaryWrites: Array<() => { ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [];
+    const paymentWrites: Array<() => { ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [];
 
     snapshot.packages.forEach((raw, idx) => {
       const p = raw as Record<string, unknown>;
@@ -2109,7 +2389,7 @@ export async function restoreWorkspaceBackup(
       const name = truncateStr(p.name, 80, `Package-${idx + 1}`);
       const speedLabel = truncateStr(p.speed_label ?? p.speedLabel ?? p.mikrotik_profile, 80, '');
       const monthlyPrice = Math.max(1, Number(p.monthly_price ?? p.monthlyPrice ?? 500) || 500);
-      writes.push(() => ({
+      primaryWrites.push(() => ({
         ref: doc(db, 'workspaces', workspaceId, 'packages', pkgId),
         data: {
           name,
@@ -2121,6 +2401,38 @@ export async function restoreWorkspaceBackup(
       }));
     });
 
+    if (hasAreas) {
+      (snapshot.areas || []).forEach((raw, idx) => {
+        const a = raw as Record<string, unknown>;
+        const areaId = sanitizeDocId(String(a.id ?? `area_${idx + 1}`), `area_${idx + 1}`);
+        const name = truncateStr(a.name, 80, `Area-${idx + 1}`);
+        primaryWrites.push(() => ({
+          ref: doc(db, 'workspaces', workspaceId, 'areas', areaId),
+          data: {
+            name,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        }));
+      });
+    }
+
+    if (hasPops) {
+      (snapshot.pops || []).forEach((raw, idx) => {
+        const pop = raw as Record<string, unknown>;
+        const popId = sanitizeDocId(String(pop.id ?? `pop_${idx + 1}`), `pop_${idx + 1}`);
+        const name = truncateStr(pop.name, 80, `POP-${idx + 1}`);
+        primaryWrites.push(() => ({
+          ref: doc(db, 'workspaces', workspaceId, 'pops', popId),
+          data: {
+            name,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        }));
+      });
+    }
+
     snapshot.customers.forEach((raw, idx) => {
       const c = raw as Record<string, unknown>;
       const oldIdStr = String(c.id ?? c.customer_code ?? idx + 1);
@@ -2128,7 +2440,7 @@ export async function restoreWorkspaceBackup(
       oldToNewCustomerId.set(oldIdStr, newCustId);
 
       const code = truncateStr(c.customer_code ?? c.customerCode, 40, `ISP-${idx + 1}`);
-      writes.push(() => ({
+      primaryWrites.push(() => ({
         ref: doc(db, 'workspaces', workspaceId, 'customers', newCustId),
         data: {
           customerCode: code,
@@ -2137,6 +2449,7 @@ export async function restoreWorkspaceBackup(
           fullName: truncateStr(c.full_name ?? c.fullName, 120, 'Customer'),
           mobile: truncateStr(c.mobile, 32, '01700000000'),
           area: truncateStr(c.area, 80, 'সাধারণ'),
+          pop: truncateStr(c.pop, 80, ''),
           address: truncateStr(c.address, 240, ''),
           packageName: truncateStr(c.package_name ?? c.packageName, 80, '30Mbps-Mac'),
           monthlyBill: Math.max(0, Number(c.monthly_bill ?? c.monthlyBill ?? 500) || 0),
@@ -2161,7 +2474,7 @@ export async function restoreWorkspaceBackup(
       const payId = sanitizeDocId(`pay_${String(p.id ?? idx + 1)}`, `pay_${idx + 1}`);
       const methodRaw = String(p.method ?? 'Cash');
       const method = methodRaw === 'bKash' ? 'bKash' : methodRaw === 'Nagad' ? 'Nagad' : 'Cash';
-      writes.push(() => ({
+      paymentWrites.push(() => ({
         ref: doc(db, 'workspaces', workspaceId, 'payments', payId),
         data: {
           customerId: mappedCustId,
@@ -2183,9 +2496,20 @@ export async function restoreWorkspaceBackup(
       }));
     });
 
-    for (let i = 0; i < writes.length; i += 400) {
+    // Phase 1: commit packages, areas, and all customers first
+    for (let i = 0; i < primaryWrites.length; i += 400) {
       const batch = writeBatch(db);
-      for (const mk of writes.slice(i, i + 400)) {
+      for (const mk of primaryWrites.slice(i, i + 400)) {
+        const { ref, data } = mk();
+        batch.set(ref, data);
+      }
+      await batch.commit();
+    }
+
+    // Phase 2: commit payments only after every customer document exists in Firestore
+    for (let i = 0; i < paymentWrites.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const mk of paymentWrites.slice(i, i + 400)) {
         const { ref, data } = mk();
         batch.set(ref, data);
       }
@@ -2209,7 +2533,9 @@ export async function restoreWorkspaceBackup(
     }
     await updateDoc(doc(db, 'workspaces', workspaceId), companyPatch);
 
-    return `ব্যাকআপ থেকে ${snapshot.customers.length} জন গ্রাহক, ${snapshot.packages.length} টি প্যাকেজ ও ${validPaymentsCount} টি পেমেন্ট সফলভাবে রিস্টোর হয়েছে।`;
+    const areaSuffix = hasAreas ? `, ${snapshot.areas?.length || 0} টি এলাকা` : '';
+    const popSuffix = hasPops ? `, ${snapshot.pops?.length || 0} টি POP` : '';
+    return `ব্যাকআপ থেকে ${snapshot.customers.length} জন গ্রাহক, ${snapshot.packages.length} টি প্যাকেজ${areaSuffix}${popSuffix} ও ${validPaymentsCount} টি পেমেন্ট সফলভাবে রিস্টোর হয়েছে।`;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `workspaces/${workspaceId}`);
   }
@@ -2222,6 +2548,7 @@ export interface ImportedPdfCustomerInput {
   full_name: string;
   mobile: string;
   area?: string;
+  pop?: string;
   address?: string;
   package_name?: string;
   monthly_bill: number;
@@ -2235,8 +2562,11 @@ export async function importCustomersBatchToWorkspace(params: {
   workspaceId: string;
   customers: ImportedPdfCustomerInput[];
   mode: 'merge' | 'replace';
+  clearPaymentsOnReplace?: boolean;
   defaultArea?: string;
   forceDefaultArea?: boolean;
+  defaultPop?: string;
+  forceDefaultPop?: boolean;
   defaultPackageName?: string;
   forceDefaultPackage?: boolean;
   onProgress?: (completedOps: number, totalOps: number) => void;
@@ -2245,8 +2575,11 @@ export async function importCustomersBatchToWorkspace(params: {
     workspaceId,
     customers,
     mode,
+    clearPaymentsOnReplace,
     defaultArea,
     forceDefaultArea,
+    defaultPop,
+    forceDefaultPop,
     defaultPackageName,
     forceDefaultPackage,
     onProgress,
@@ -2258,6 +2591,7 @@ export async function importCustomersBatchToWorkspace(params: {
   const today = getTodayDhakaYmd();
   const codeOccurrence = new Map<string, number>();
   const fallbackArea = (defaultArea || '').trim();
+  const fallbackPop = (defaultPop || '').trim();
   const fallbackPkgName = (defaultPackageName || '').trim();
 
   try {
@@ -2295,6 +2629,11 @@ export async function importCustomersBatchToWorkspace(params: {
       const resolvedArea =
         forceDefaultArea && fallbackArea ? fallbackArea : explicitArea || fallbackArea || 'সাধারণ';
       const area = truncateStr(resolvedArea, 80, 'সাধারণ');
+
+      const explicitPop = (item.pop || '').trim();
+      const resolvedPop =
+        forceDefaultPop && fallbackPop ? fallbackPop : explicitPop || fallbackPop || '';
+      const pop = truncateStr(resolvedPop, 80, '');
 
       const explicitPkg = (item.package_name || '').trim();
       const matchedExplicit = explicitPkg ? canonicalPkgMap.get(explicitPkg.toLowerCase()) : undefined;
@@ -2336,6 +2675,7 @@ export async function importCustomersBatchToWorkspace(params: {
           fullName,
           mobile,
           area,
+          pop,
           address,
           packageName,
           monthlyBill,
@@ -2347,6 +2687,7 @@ export async function importCustomersBatchToWorkspace(params: {
       };
     });
 
+    let clearedPaymentsCount = 0;
     if (mode === 'replace' && existingCustSnap.docs.length > 0) {
       const deleteDocs = existingCustSnap.docs;
       for (let i = 0; i < deleteDocs.length; i += 350) {
@@ -2356,6 +2697,19 @@ export async function importCustomersBatchToWorkspace(params: {
         }
         await batch.commit();
       }
+    }
+
+    if (mode === 'replace' && clearPaymentsOnReplace) {
+      const existingPaySnap = await getDocs(collection(db, 'workspaces', workspaceId, 'payments'));
+      const payDocs = existingPaySnap.docs;
+      for (let i = 0; i < payDocs.length; i += 350) {
+        const batch = writeBatch(db);
+        for (const d of payDocs.slice(i, i + 350)) {
+          batch.delete(d.ref);
+        }
+        await batch.commit();
+      }
+      clearedPaymentsCount = payDocs.length;
     }
 
     const existingCustIds =
@@ -2412,18 +2766,466 @@ export async function importCustomersBatchToWorkspace(params: {
       onProgress?.(doneOps, totalOps);
     }
 
-    await updateDoc(doc(db, 'workspaces', workspaceId), {
+    const workspaceStatsPatch: Record<string, unknown> = {
       customerCount: mode === 'replace' ? normalizedCustomers.length : finalTotalCustomers,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (mode === 'replace' && clearPaymentsOnReplace) {
+      workspaceStatsPatch.paymentCount = 0;
+    }
+    await updateDoc(doc(db, 'workspaces', workspaceId), workspaceStatsPatch);
     onProgress?.(totalOps, totalOps);
 
     return {
       importedCount: normalizedCustomers.length,
       createdPackagesCount: 0,
-      message: `ফাইল থেকে ${normalizedCustomers.length} জন গ্রাহক সফলভাবে Firebase-এ সংরক্ষণ করা হয়েছে।`,
+      message:
+        mode === 'replace' && clearPaymentsOnReplace
+          ? `ফাইল থেকে ${normalizedCustomers.length} জন গ্রাহক সংরক্ষণ ও ${clearedPaymentsCount} টি পুরনো পেমেন্ট রেকর্ড মুছে ফেলা হয়েছে।`
+          : `ফাইল থেকে ${normalizedCustomers.length} জন গ্রাহক সফলভাবে Firebase-এ সংরক্ষণ করা হয়েছে।`,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `workspaces/${workspaceId}/customers`);
+  }
+}
+
+// ============================================================
+// Activity Logs (best-effort append-only audit trail)
+// ============================================================
+export async function logWorkspaceActivity(params: {
+  workspaceId: string;
+  action: ActivityLogAction;
+  summary: string;
+  targetName?: string;
+  actorUser?: UserInfo;
+}): Promise<void> {
+  try {
+    const uid = auth.currentUser?.uid;
+    if (!uid) return;
+    const logId = makeDocId('log');
+    const actorName = truncateStr(
+      params.actorUser?.fullName || auth.currentUser?.displayName || params.actorUser?.email || auth.currentUser?.email || 'User',
+      120,
+      'User'
+    );
+    const actorRole: ActivityLogItem['actor_role'] =
+      params.actorUser?.role === 'super_admin' || params.actorUser?.role === 'owner'
+        ? params.actorUser.role
+        : 'staff';
+    await setDoc(doc(db, 'workspaces', params.workspaceId, 'activityLogs', logId), {
+      action: params.action,
+      summary: truncateStr(params.summary, 300, params.action),
+      targetName: truncateStr(params.targetName, 120, ''),
+      actorName,
+      actorRole,
+      actorUid: sanitizeDocId(uid, 'uid'),
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking audit log write
+  }
+}
+
+export async function fetchWorkspaceActivityLogs(workspaceId: string): Promise<ActivityLogItem[]> {
+  const path = `workspaces/${workspaceId}/activityLogs`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'workspaces', workspaceId, 'activityLogs'), orderBy('createdAt', 'desc'), limit(200))
+    );
+    return snap.docs.map((d) => {
+      const data = d.data();
+      const roleRaw = String(data.actorRole ?? 'staff');
+      const actor_role: ActivityLogItem['actor_role'] =
+        roleRaw === 'super_admin' ? 'super_admin' : roleRaw === 'owner' ? 'owner' : 'staff';
+      return {
+        id: d.id,
+        action: String(data.action ?? 'customer_update') as ActivityLogAction,
+        summary: String(data.summary ?? ''),
+        target_name: String(data.targetName ?? ''),
+        actor_name: String(data.actorName ?? ''),
+        actor_role,
+        actor_uid: String(data.actorUid ?? ''),
+        created_at: timestampToIso(data.createdAt),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+// ============================================================
+// Monthly Auto-Bill Generator
+// ============================================================
+export async function fetchBillingRuns(workspaceId: string): Promise<BillingRunItem[]> {
+  const path = `workspaces/${workspaceId}/billingRuns`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'workspaces', workspaceId, 'billingRuns'), orderBy('createdAt', 'desc'), limit(36))
+    );
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        month: String(data.month ?? ''),
+        billed_count: Number(data.billedCount ?? 0),
+        skipped_count: Number(data.skippedCount ?? 0),
+        total_amount: Number(data.totalAmount ?? 0),
+        include_disabled: Boolean(data.includeDisabled ?? false),
+        run_by: String(data.runBy ?? ''),
+        created_at: timestampToIso(data.createdAt),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function generateMonthlyBillsForWorkspace(params: {
+  workspaceId: string;
+  month: string;
+  customers: Customer[];
+  includeDisabled: boolean;
+  actorUser: UserInfo;
+  onProgress?: (completed: number, total: number) => void;
+}): Promise<{ billedCount: number; skippedCount: number; totalAmount: number; message: string }> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) {
+    throw new Error('অ্যাকাউন্ট সেশন পাওয়া যায়নি।');
+  }
+  const month = params.month.trim().slice(0, 7);
+  if (!/^\d{4}-\d{2}$/.test(month)) {
+    throw new Error('সঠিক মাস নির্বাচন করুন (YYYY-MM)।');
+  }
+
+  const eligible: Customer[] = [];
+  let skippedCount = 0;
+
+  for (const c of params.customers) {
+    if (!params.includeDisabled && c.status !== 'active') {
+      skippedCount += 1;
+      continue;
+    }
+    if (c.monthly_bill <= 0) {
+      skippedCount += 1;
+      continue;
+    }
+    if (c.last_billed_month === month) {
+      skippedCount += 1;
+      continue;
+    }
+    eligible.push(c);
+  }
+
+  if (eligible.length === 0) {
+    return {
+      billedCount: 0,
+      skippedCount,
+      totalAmount: 0,
+      message: `${month} মাসের জন্য নতুন বিল জেনারেট করার মতো কোনো গ্রাহক পাওয়া যায়নি।`,
+    };
+  }
+
+  let totalAmount = 0;
+  const CHUNK_SIZE = 350;
+  let done = 0;
+
+  try {
+    for (let i = 0; i < eligible.length; i += CHUNK_SIZE) {
+      const chunk = eligible.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const c of chunk) {
+        const nextBalance = Number(c.balance || 0) - Number(c.monthly_bill || 0);
+        totalAmount += Number(c.monthly_bill || 0);
+        batch.update(doc(db, 'workspaces', params.workspaceId, 'customers', c.id), {
+          balance: nextBalance,
+          lastBilledMonth: month,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      done += chunk.length;
+      params.onProgress?.(done, eligible.length);
+    }
+
+    const runId = makeDocId(`bill_${month.replace('-', '')}`);
+    await setDoc(doc(db, 'workspaces', params.workspaceId, 'billingRuns', runId), {
+      month,
+      billedCount: eligible.length,
+      skippedCount,
+      totalAmount,
+      includeDisabled: params.includeDisabled,
+      runBy: truncateStr(params.actorUser.fullName || params.actorUser.email || 'Owner', 120, 'Owner'),
+      runByUid: sanitizeDocId(uid, 'uid'),
+      createdAt: serverTimestamp(),
+    });
+
+    void logWorkspaceActivity({
+      workspaceId: params.workspaceId,
+      action: 'bill_generate',
+      targetName: month,
+      summary: `${month} মাসের বিল জেনারেট: ${eligible.length} জন গ্রাহক, মোট ৳${totalAmount.toLocaleString('en-US')}`,
+      actorUser: params.actorUser,
+    });
+
+    return {
+      billedCount: eligible.length,
+      skippedCount,
+      totalAmount,
+      message: `${month} মাসের জন্য ${eligible.length} জন গ্রাহকের মোট ৳${totalAmount.toLocaleString('en-US')} বিল বকেয়ায় যুক্ত হয়েছে।`,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `workspaces/${params.workspaceId}/customers`);
+  }
+}
+
+// ============================================================
+// Expenses & Profit/Loss Tracking
+// ============================================================
+export async function fetchWorkspaceExpenses(workspaceId: string): Promise<ExpenseItem[]> {
+  const path = `workspaces/${workspaceId}/expenses`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'workspaces', workspaceId, 'expenses'), orderBy('expenseDate', 'desc'), limit(1000))
+    );
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        title: String(data.title ?? ''),
+        category: (String(data.category ?? 'other') as ExpenseCategory),
+        amount: Number(data.amount ?? 0),
+        expense_date: String(data.expenseDate ?? getTodayDhakaYmd()),
+        month_key: String(data.monthKey ?? getTodayDhakaYmd().slice(0, 7)),
+        note: String(data.note ?? ''),
+        created_by: String(data.createdBy ?? ''),
+        created_at: timestampToIso(data.createdAt),
+        updated_at: timestampToIso(data.updatedAt),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export interface ExpenseMutationInput {
+  title: string;
+  category: ExpenseCategory;
+  amount: number;
+  expense_date: string;
+  note: string;
+}
+
+export async function saveWorkspaceExpense(
+  workspaceId: string,
+  input: ExpenseMutationInput,
+  actorUser: UserInfo,
+  editingId?: string
+): Promise<string> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('অ্যাকাউন্ট সেশন পাওয়া যায়নি।');
+  const title = truncateStr(input.title, 140);
+  const amount = Number(input.amount);
+  const expenseDate = normalizeYmd(input.expense_date, getTodayDhakaYmd());
+  const monthKey = expenseDate.slice(0, 7);
+  if (!title) throw new Error('খরচের বিবরণ লিখুন।');
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error('সঠিক টাকার পরিমাণ লিখুন।');
+
+  const payload = {
+    title,
+    category: input.category,
+    amount,
+    expenseDate,
+    monthKey,
+    note: truncateStr(input.note, 240, ''),
+  };
+
+  if (editingId) {
+    const path = `workspaces/${workspaceId}/expenses/${editingId}`;
+    try {
+      await updateDoc(doc(db, 'workspaces', workspaceId, 'expenses', editingId), {
+        ...payload,
+        updatedAt: serverTimestamp(),
+      });
+      void logWorkspaceActivity({
+        workspaceId,
+        action: 'expense_update',
+        targetName: title,
+        summary: `খরচ আপডেট: ${title} (৳${amount.toLocaleString('en-US')})`,
+        actorUser,
+      });
+      return 'খরচের তথ্য আপডেট হয়েছে।';
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  } else {
+    const id = makeDocId('exp');
+    const path = `workspaces/${workspaceId}/expenses/${id}`;
+    try {
+      await setDoc(doc(db, 'workspaces', workspaceId, 'expenses', id), {
+        ...payload,
+        createdBy: truncateStr(actorUser.fullName || actorUser.email || 'Owner', 120, 'Owner'),
+        createdByUid: sanitizeDocId(uid, 'uid'),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      void logWorkspaceActivity({
+        workspaceId,
+        action: 'expense_create',
+        targetName: title,
+        summary: `নতুন খরচ যুক্ত: ${title} (৳${amount.toLocaleString('en-US')})`,
+        actorUser,
+      });
+      return 'নতুন খরচ সফলভাবে যুক্ত হয়েছে।';
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+}
+
+export async function deleteWorkspaceExpense(
+  workspaceId: string,
+  expenseId: string,
+  title: string,
+  actorUser: UserInfo
+): Promise<string> {
+  const path = `workspaces/${workspaceId}/expenses/${expenseId}`;
+  try {
+    await deleteDoc(doc(db, 'workspaces', workspaceId, 'expenses', expenseId));
+    void logWorkspaceActivity({
+      workspaceId,
+      action: 'expense_delete',
+      targetName: title,
+      summary: `খরচ মুছে ফেলেছেন: ${title}`,
+      actorUser,
+    });
+    return 'খরচটি মুছে ফেলা হয়েছে।';
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// ============================================================
+// Inventory / Stock Tracker
+// ============================================================
+export async function fetchWorkspaceInventory(workspaceId: string): Promise<InventoryItem[]> {
+  const path = `workspaces/${workspaceId}/inventory`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'workspaces', workspaceId, 'inventory'), orderBy('updatedAt', 'desc'), limit(500))
+    );
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        name: String(data.name ?? ''),
+        category: String(data.category ?? 'other') as InventoryCategory,
+        quantity: Number(data.quantity ?? 0),
+        unit: String(data.unit ?? 'পিস'),
+        unit_cost: Number(data.unitCost ?? 0),
+        assigned_to: String(data.assignedTo ?? ''),
+        pop: String(data.pop ?? ''),
+        status: (data.status === 'assigned' || data.status === 'faulty' ? data.status : 'in_stock') as InventoryStatus,
+        notes: String(data.notes ?? ''),
+        created_at: timestampToIso(data.createdAt),
+        updated_at: timestampToIso(data.updatedAt),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export interface InventoryMutationInput {
+  name: string;
+  category: InventoryCategory;
+  quantity: number;
+  unit: string;
+  unit_cost: number;
+  assigned_to: string;
+  pop: string;
+  status: InventoryStatus;
+  notes: string;
+}
+
+export async function saveWorkspaceInventoryItem(
+  workspaceId: string,
+  input: InventoryMutationInput,
+  actorUser: UserInfo,
+  editingId?: string
+): Promise<string> {
+  const name = truncateStr(input.name, 120);
+  if (!name) throw new Error('মালামালের নাম লিখুন।');
+  const payload = {
+    name,
+    category: input.category,
+    quantity: Math.max(0, Number(input.quantity) || 0),
+    unit: truncateStr(input.unit, 30, 'পিস'),
+    unitCost: Math.max(0, Number(input.unit_cost) || 0),
+    assignedTo: truncateStr(input.assigned_to, 120, ''),
+    pop: truncateStr(input.pop, 80, ''),
+    status: input.status,
+    notes: truncateStr(input.notes, 300, ''),
+  };
+
+  if (editingId) {
+    const path = `workspaces/${workspaceId}/inventory/${editingId}`;
+    try {
+      await updateDoc(doc(db, 'workspaces', workspaceId, 'inventory', editingId), {
+        ...payload,
+        updatedAt: serverTimestamp(),
+      });
+      void logWorkspaceActivity({
+        workspaceId,
+        action: 'inventory_update',
+        targetName: name,
+        summary: `স্টক আপডেট: ${name} (${payload.quantity} ${payload.unit})`,
+        actorUser,
+      });
+      return 'স্টক তথ্য আপডেট হয়েছে।';
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  } else {
+    const id = makeDocId('inv');
+    const path = `workspaces/${workspaceId}/inventory/${id}`;
+    try {
+      await setDoc(doc(db, 'workspaces', workspaceId, 'inventory', id), {
+        ...payload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      void logWorkspaceActivity({
+        workspaceId,
+        action: 'inventory_create',
+        targetName: name,
+        summary: `নতুন স্টক যুক্ত: ${name} (${payload.quantity} ${payload.unit})`,
+        actorUser,
+      });
+      return 'নতুন মালামাল স্টকে যুক্ত হয়েছে।';
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+}
+
+export async function deleteWorkspaceInventoryItem(
+  workspaceId: string,
+  itemId: string,
+  name: string,
+  actorUser: UserInfo
+): Promise<string> {
+  const path = `workspaces/${workspaceId}/inventory/${itemId}`;
+  try {
+    await deleteDoc(doc(db, 'workspaces', workspaceId, 'inventory', itemId));
+    void logWorkspaceActivity({
+      workspaceId,
+      action: 'inventory_delete',
+      targetName: name,
+      summary: `স্টক আইটেম মুছে ফেলেছেন: ${name}`,
+      actorUser,
+    });
+    return 'স্টক আইটেম মুছে ফেলা হয়েছে।';
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

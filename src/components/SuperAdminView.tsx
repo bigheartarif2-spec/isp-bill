@@ -8,6 +8,7 @@ import {
   MapPin,
   Package,
   Plus,
+  RadioTower,
   RefreshCw,
   ShieldCheck,
   Trash2,
@@ -15,23 +16,26 @@ import {
   XCircle,
 } from 'lucide-react';
 import { formatTaka } from '../lib/api';
-import { PdfImportModal } from './PdfImportModal';
+import { SpreadsheetImportModal } from './SpreadsheetImportModal';
 import {
   addDefaultAreaBySuperAdmin,
   addDefaultPackageBySuperAdmin,
+  addDefaultPopBySuperAdmin,
   createWorkspaceBySuperAdmin,
   deleteDefaultAreaBySuperAdmin,
   deleteDefaultPackageBySuperAdmin,
+  deleteDefaultPopBySuperAdmin,
   deleteWorkspaceBySuperAdmin,
   fetchDefaultAreas,
   fetchDefaultPackages,
+  fetchDefaultPops,
   fetchSuperAdminWorkspaces,
   HOME_WORKSPACE_ID,
   setAutoApproveWorkspacesConfig,
   switchSuperAdminActiveWorkspace,
   updateWorkspaceApprovalStatus,
 } from '../lib/firestoreService';
-import type { AreaItem, PackageItem, UserInfo, WorkspaceSummary } from '../types/isp';
+import type { AreaItem, PackageItem, PopItem, UserInfo, WorkspaceSummary } from '../types/isp';
 
 interface SuperAdminViewProps {
   currentUser: UserInfo;
@@ -80,6 +84,11 @@ export function SuperAdminView({
   const [newPkgPrice, setNewPkgPrice] = useState<number>(500);
   const [savingDefaultPkg, setSavingDefaultPkg] = useState(false);
 
+  const [defaultPops, setDefaultPops] = useState<PopItem[]>([]);
+  const [loadingPops, setLoadingPops] = useState(true);
+  const [newDefaultPopName, setNewDefaultPopName] = useState('');
+  const [savingDefaultPop, setSavingDefaultPop] = useState(false);
+
   const loadDefaultAreas = useCallback(async () => {
     setLoadingAreas(true);
     try {
@@ -89,6 +98,18 @@ export function SuperAdminView({
       onNotify(err instanceof Error ? err.message : 'ডিফল্ট এলাকা তালিকা লোড করা যায়নি।', true);
     } finally {
       setLoadingAreas(false);
+    }
+  }, [onNotify]);
+
+  const loadDefaultPops = useCallback(async () => {
+    setLoadingPops(true);
+    try {
+      const list = await fetchDefaultPops();
+      setDefaultPops(list);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'ডিফল্ট POP তালিকা লোড করা যায়নি।', true);
+    } finally {
+      setLoadingPops(false);
     }
   }, [onNotify]);
 
@@ -121,8 +142,9 @@ export function SuperAdminView({
   useEffect(() => {
     void loadWorkspaces();
     void loadDefaultAreas();
+    void loadDefaultPops();
     void loadDefaultPackages();
-  }, [loadWorkspaces, loadDefaultAreas, loadDefaultPackages]);
+  }, [loadWorkspaces, loadDefaultAreas, loadDefaultPops, loadDefaultPackages]);
 
   async function handleAddDefaultArea(e: FormEvent) {
     e.preventDefault();
@@ -150,6 +172,35 @@ export function SuperAdminView({
       await onDataChanged();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'ডিফল্ট এলাকা মুছে ফেলা যায়নি।', true);
+    }
+  }
+
+  async function handleAddDefaultPop(e: FormEvent) {
+    e.preventDefault();
+    const trimmed = newDefaultPopName.trim();
+    if (!trimmed) return;
+    setSavingDefaultPop(true);
+    try {
+      await addDefaultPopBySuperAdmin(trimmed);
+      setNewDefaultPopName('');
+      onNotify(`ডিফল্ট POP "${trimmed}" যুক্ত হয়েছে।`);
+      await loadDefaultPops();
+      await onDataChanged();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'ডিফল্ট POP যোগ করা যায়নি।', true);
+    } finally {
+      setSavingDefaultPop(false);
+    }
+  }
+
+  async function handleDeleteDefaultPop(popId: string) {
+    try {
+      await deleteDefaultPopBySuperAdmin(popId);
+      onNotify('ডিফল্ট POP মুছে ফেলা হয়েছে।');
+      await loadDefaultPops();
+      await onDataChanged();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'ডিফল্ট POP মুছে ফেলা যায়নি।', true);
     }
   }
 
@@ -377,7 +428,7 @@ export function SuperAdminView({
                 ডিফল্ট এলাকা তালিকা (সকল ISP-এর জন্য)
               </h4>
               <p className="text-xs text-slate-500 mt-0.5">
-                এখানে যোগ করা এলাকাগুলো সব ISP-এর নতুন গ্রাহক তৈরি, এডিট এবং PDF/CSV ফাইল ইমপোর্টের ড্রপডাউনে দেখা যাবে।
+                এখানে যোগ করা এলাকাগুলো সব ISP-এর নতুন গ্রাহক তৈরি, এডিট এবং এক্সেল/CSV ফাইল ইমপোর্টের ড্রপডাউনে দেখা যাবে।
               </p>
             </div>
           </div>
@@ -444,7 +495,7 @@ export function SuperAdminView({
                 ডিফল্ট ইন্টারনেট প্যাকেজ তালিকা (সকল ISP-এর জন্য)
               </h4>
               <p className="text-xs text-slate-500 mt-0.5">
-                এখানে যোগ করা প্যাকেজগুলো সব ISP-এর নতুন গ্রাহক তৈরি, এডিট এবং PDF/CSV ফাইল ইমপোর্টের ড্রপডাউনে দেখা যাবে।
+                এখানে যোগ করা প্যাকেজগুলো সব ISP-এর নতুন গ্রাহক তৈরি, এডিট এবং এক্সেল/CSV ফাইল ইমপোর্টের ড্রপডাউনে দেখা যাবে।
               </p>
             </div>
           </div>
@@ -513,6 +564,73 @@ export function SuperAdminView({
                   type="button"
                   onClick={() => void handleDeleteDefaultPackage(pkg.id)}
                   aria-label={`${pkg.name} মুছুন`}
+                  className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Global Default POPs (visible to all ISP workspaces) */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <RadioTower className="w-5 h-5 text-blue-700 shrink-0" />
+            <div>
+              <h4 className="text-sm font-bold text-slate-900">
+                ডিফল্ট POP তালিকা (সকল ISP-এর জন্য)
+              </h4>
+              <p className="text-xs text-slate-500 mt-0.5">
+                এখানে যোগ করা POP গুলো সব ISP-এর নতুন গ্রাহক তৈরি, এডিট এবং এক্সেল/CSV ফাইল ইমপোর্টের ড্রপডাউনে দেখা যাবে।
+              </p>
+            </div>
+          </div>
+          <span className="text-xs font-mono font-semibold text-slate-600">
+            মোট: {defaultPops.length} টি
+          </span>
+        </div>
+
+        <form onSubmit={handleAddDefaultPop} className="flex flex-col sm:flex-row gap-3">
+          <input
+            type="text"
+            required
+            maxLength={80}
+            value={newDefaultPopName}
+            onChange={(e) => setNewDefaultPopName(e.target.value)}
+            placeholder="নতুন ডিফল্ট POP-এর নাম লিখুন (যেমন: মেইন POP, বাজার OLT)"
+            className="flex-1 px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+          />
+          <button
+            type="submit"
+            disabled={savingDefaultPop}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{savingDefaultPop ? 'যোগ হচ্ছে...' : 'ডিফল্ট POP যোগ করুন'}</span>
+          </button>
+        </form>
+
+        {loadingPops && defaultPops.length === 0 ? (
+          <p className="text-xs text-slate-500">ডিফল্ট POP তালিকা লোড হচ্ছে...</p>
+        ) : defaultPops.length === 0 ? (
+          <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-3">
+            এখনো কোনো ডিফল্ট POP যোগ করা হয়নি।
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5">
+            {defaultPops.map((pop) => (
+              <div
+                key={pop.id}
+                className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between gap-2"
+              >
+                <span className="text-sm font-medium text-slate-800 truncate">{pop.name}</span>
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteDefaultPop(pop.id)}
+                  aria-label={`${pop.name} মুছুন`}
                   className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer shrink-0"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
@@ -603,7 +721,7 @@ export function SuperAdminView({
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 border border-slate-300 hover:bg-slate-200 rounded-md cursor-pointer whitespace-nowrap"
                               >
                                 <FileText className="w-3.5 h-3.5" />
-                                <span>PDF / CSV ইমপোর্ট</span>
+                                <span>এক্সেল / CSV ইমপোর্ট</span>
                               </button>
                               <button
                                 type="button"
@@ -803,9 +921,10 @@ export function SuperAdminView({
       )}
 
       {pdfTargetWs && (
-        <PdfImportModal
+        <SpreadsheetImportModal
           workspaceId={pdfTargetWs.workspace_id}
           workspaceName={pdfTargetWs.workspace_name}
+          existingCustomerCount={pdfTargetWs.customer_count}
           today={today}
           onClose={() => setPdfTargetWs(null)}
           onImported={async () => {

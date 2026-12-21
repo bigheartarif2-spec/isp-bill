@@ -21,7 +21,7 @@ import {
   type BackupSnapshot,
 } from '../lib/firestoreService';
 import type { UserInfo } from '../types/isp';
-import { PdfImportModal } from './PdfImportModal';
+import { SpreadsheetImportModal } from './SpreadsheetImportModal';
 import {
   autoSyncDailyBackupToDriveIfNeeded,
   deleteBackupFromDrive,
@@ -39,6 +39,7 @@ interface BackupViewProps {
   today: string;
   workspaceId: string;
   workspaceName: string;
+  customerCount?: number;
   userRole: UserInfo['role'];
   onRestored: () => Promise<void> | void;
   onNotify: (msg: string, isError?: boolean) => void;
@@ -48,6 +49,7 @@ export function BackupView({
   today,
   workspaceId,
   workspaceName,
+  customerCount = 0,
   userRole,
   onRestored,
   onNotify,
@@ -278,35 +280,31 @@ export function BackupView({
 
   return (
     <div className="space-y-6">
-      {/* Firebase Cloud Status + Super Admin PDF Import */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        <div
-          className={`${
-            isSuperAdmin ? 'lg:col-span-7' : 'lg:col-span-12'
-          } bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between gap-4`}
-        >
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-2">
-              <CloudCheck className="w-5 h-5 text-emerald-700" />
-              <h3 className="text-base font-bold text-slate-900">
-                Firebase লাইভ ক্লাউড ডেটাবেস সক্রিয় রয়েছে
-              </h3>
+      {/* Super Admin only: Firebase Cloud Status + Excel/CSV Import */}
+      {isSuperAdmin && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2">
+                <CloudCheck className="w-5 h-5 text-emerald-700" />
+                <h3 className="text-base font-bold text-slate-900">
+                  Firebase লাইভ ক্লাউড ডেটাবেস সক্রিয় রয়েছে
+                </h3>
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                আপনার সকল গ্রাহক, প্যাকেজ ও পেমেন্ট হিসাব সরাসরি Google Firebase Cloud Firestore-এ স্থায়ীভাবে সংরক্ষিত হচ্ছে (ওয়ার্কস্পেস: <span className="font-mono font-semibold">{workspaceId}</span>)। যেকোনো ডিভাইস থেকে লগইন করলেই সর্বশেষ তথ্য পাবেন। পাশাপাশি Google Drive সংযুক্ত করলে দৈনিক JSON ব্যাকআপও Drive-এ সিঙ্ক হবে।
+              </p>
             </div>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              আপনার সকল গ্রাহক, প্যাকেজ ও পেমেন্ট হিসাব সরাসরি Google Firebase Cloud Firestore-এ স্থায়ীভাবে সংরক্ষিত হচ্ছে (ওয়ার্কস্পেস: <span className="font-mono font-semibold">{workspaceId}</span>)। যেকোনো ডিভাইস থেকে লগইন করলেই সর্বশেষ তথ্য পাবেন। পাশাপাশি Google Drive সংযুক্ত করলে দৈনিক JSON ব্যাকআপও Drive-এ সিঙ্ক হবে।
-            </p>
           </div>
-        </div>
 
-        {isSuperAdmin && (
           <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between gap-4">
             <div className="space-y-1">
               <div className="flex items-center gap-2">
                 <Database className="w-5 h-5 text-blue-700" />
-                <h3 className="text-base font-bold text-slate-900">PDF / CSV তালিকা ইমপোর্ট</h3>
+                <h3 className="text-base font-bold text-slate-900">এক্সেল / CSV তালিকা ইমপোর্ট</h3>
               </div>
               <p className="text-xs text-slate-600 leading-relaxed">
-                যেকোনো গ্রাহক তালিকার PDF বা CSV ফাইল আপলোড করে তার সব গ্রাহকের তথ্য ও প্যাকেজ সরাসরি Firebase-এ সংরক্ষণ করুন।
+                যেকোনো <span className="font-mono font-semibold">.xlsx, .xls, .csv, .ods</span> ফাইল আপলোড বা কপি-পেস্ট করে কলাম মিলিয়ে Firebase-এ সংরক্ষণ করুন।
               </p>
             </div>
             <button
@@ -315,11 +313,11 @@ export function BackupView({
               className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer whitespace-nowrap"
             >
               <FileText className="w-4 h-4" />
-              <span>PDF / CSV আপলোড ও ইমপোর্ট করুন</span>
+              <span>এক্সেল / CSV ইমপোর্ট করুন</span>
             </button>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Google Drive + Local JSON */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -655,9 +653,10 @@ export function BackupView({
       )}
 
       {isSuperAdmin && pdfImportOpen && (
-        <PdfImportModal
+        <SpreadsheetImportModal
           workspaceId={workspaceId}
           workspaceName={workspaceName}
+          existingCustomerCount={customerCount}
           today={today}
           onClose={() => setPdfImportOpen(false)}
           onImported={async () => {

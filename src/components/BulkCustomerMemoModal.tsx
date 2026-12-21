@@ -20,7 +20,7 @@ interface BulkCustomerMemoModalProps {
 }
 
 type ScopeMode = 'all' | 'filtered' | 'due';
-type BulkLayout = 'a4_two' | 'a4_one' | 'pos80';
+type BulkLayout = 'a4_four' | 'a4_two' | 'a4_one' | 'pos80';
 
 export function BulkCustomerMemoModal({
   workspaceId,
@@ -91,6 +91,13 @@ export function BulkCustomerMemoModal({
   }, [scopeMode, memoMode, filteredCustomers, allCustomers, latestPaymentsByCustomer]);
 
   const pages = useMemo(() => {
+    if (layout === 'a4_four') {
+      const chunks: Customer[][] = [];
+      for (let i = 0; i < targetCustomers.length; i += 4) {
+        chunks.push(targetCustomers.slice(i, i + 4));
+      }
+      return chunks;
+    }
     if (layout === 'a4_two') {
       const chunks: Customer[][] = [];
       for (let i = 0; i < targetCustomers.length; i += 2) {
@@ -193,7 +200,7 @@ export function BulkCustomerMemoModal({
             pdf.addPage('a4', 'portrait');
           }
 
-          const marginMm = 10;
+          const marginMm = layout === 'a4_four' ? 6 : 10;
           const printableWidthMm = pdf.internal.pageSize.getWidth() - marginMm * 2;
           const printableHeightMm = pdf.internal.pageSize.getHeight() - marginMm * 2;
           const naturalHeightMm = (canvas.height / canvas.width) * printableWidthMm;
@@ -357,7 +364,16 @@ export function BulkCustomerMemoModal({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setLayout('a4_four')}
+                className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
+                  layout === 'a4_four' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                A4 (প্রতি পেজে ৪টি)
+              </button>
               <button
                 type="button"
                 onClick={() => setLayout('a4_two')}
@@ -421,12 +437,13 @@ export function BulkCustomerMemoModal({
           ) : (
             pages.map((chunk, pageIndex) => {
               const isPos = layout === 'pos80';
+              const isQuad = layout === 'a4_four';
               const isLastPage = pageIndex === pages.length - 1;
               return (
                 <div
                   key={`${chunk.map((c) => c.id).join('-')}-${layout}`}
                   className={`mx-auto w-full memo-print-paper-wrap ${
-                    isPos ? 'max-w-[280px]' : 'max-w-[680px]'
+                    isPos ? 'max-w-[280px]' : isQuad ? 'max-w-[780px]' : 'max-w-[680px]'
                   } ${
                     !isLastPage ? (isPos ? 'bulk-memo-pos-break' : 'bulk-memo-page-break') : ''
                   }`}
@@ -436,11 +453,20 @@ export function BulkCustomerMemoModal({
                       pageRefs.current[pageIndex] = el;
                     }}
                     className={`bg-white ${
-                      layout === 'a4_two' ? 'p-3 space-y-4 border border-slate-200 bulk-memo-a4-sheet' : ''
+                      isQuad
+                        ? 'p-2.5 grid grid-cols-2 gap-3 border border-slate-200 bulk-memo-a4-sheet bulk-memo-a4-quad'
+                        : layout === 'a4_two'
+                        ? 'p-3 space-y-4 border border-slate-200 bulk-memo-a4-sheet'
+                        : ''
                     }`}
                   >
                     {chunk.map((cust, itemIdx) => (
-                      <div key={cust.id} className="break-inside-avoid">
+                      <div
+                        key={cust.id}
+                        className={`break-inside-avoid ${
+                          isQuad ? 'border border-dashed border-slate-400 p-1 bg-white' : ''
+                        }`}
+                      >
                         {itemIdx > 0 && layout === 'a4_two' && (
                           <div className="my-3 border-t-2 border-dashed border-slate-400 text-center relative">
                             <span className="bg-white px-2 text-[10px] text-slate-400 relative -top-2">
@@ -456,6 +482,7 @@ export function BulkCustomerMemoModal({
                           paperSize={paperSize}
                           payment={latestPaymentsByCustomer[cust.id] ?? null}
                           compact={layout === 'a4_two'}
+                          quad={isQuad}
                         />
                       </div>
                     ))}

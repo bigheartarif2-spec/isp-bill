@@ -2,9 +2,15 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Banknote,
+  BarChart3,
+  Boxes,
+  CalendarPlus,
   Check,
+  ChevronDown,
+  ClipboardList,
   Cloud,
   Database,
+  Download,
   Edit3,
   FileText,
   Layers,
@@ -20,20 +26,28 @@ import {
   ShieldCheck,
   Trash2,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
+import { ActivityLogView } from './components/ActivityLogView';
 import { AuthScreen } from './components/AuthScreen';
 import { BackupView } from './components/BackupView';
 import { BulkCustomerMemoModal } from './components/BulkCustomerMemoModal';
 import { CollectBillModal } from './components/CollectBillModal';
+import { CollectionReportView } from './components/CollectionReportView';
 import { CustomerMemoModal } from './components/CustomerMemoModal';
 import { CustomerModal } from './components/CustomerModal';
-import { PdfImportModal } from './components/PdfImportModal';
+import { DashboardCharts } from './components/DashboardCharts';
+import { ExpensesView } from './components/ExpensesView';
+import { InventoryView } from './components/InventoryView';
+import { MonthlyBillGeneratorModal } from './components/MonthlyBillGeneratorModal';
+import { SpreadsheetImportModal } from './components/SpreadsheetImportModal';
 import { PrintReportView } from './components/PrintReportView';
 import { ReminderModal } from './components/ReminderModal';
 import { SettingsView } from './components/SettingsView';
 import { SuperAdminView } from './components/SuperAdminView';
 import { formatBalanceLabel, formatMethodBn, formatTaka } from './lib/api';
+import { exportCustomersToSpreadsheet } from './lib/customerExport';
 import { auth } from './lib/firebase';
 import {
   bootstrapSignedInUser,
@@ -48,6 +62,7 @@ import {
   HOME_WORKSPACE_ID,
   saveCustomerRecord,
   switchSuperAdminActiveWorkspace,
+  type CustomerSortOption,
 } from './lib/firestoreService';
 import { autoSyncDailyBackupToDriveIfNeeded, getCachedGoogleToken, googleDriveSignOut } from './lib/googleDrive';
 import type {
@@ -56,6 +71,7 @@ import type {
   DashboardData,
   PackageItem,
   Payment,
+  PopItem,
   StaffPermissions,
   UserInfo,
 } from './types/isp';
@@ -64,7 +80,11 @@ type ActiveTab =
   | 'dashboard'
   | 'customers'
   | 'payments'
+  | 'collection_report'
+  | 'expenses'
+  | 'inventory'
   | 'reports'
+  | 'activity_log'
   | 'backup'
   | 'settings'
   | 'superadmin';
@@ -73,9 +93,13 @@ const TAB_LABELS: Record<ActiveTab, string> = {
   dashboard: 'ড্যাশবোর্ড',
   customers: 'গ্রাহক তালিকা',
   payments: 'বিল ও আদায়',
+  collection_report: 'কালেকশন রিপোর্ট',
+  expenses: 'খরচ ও লাভ-ক্ষতি',
+  inventory: 'স্টক / ইনভেন্টরি',
   reports: 'প্রিন্ট / PDF রিপোর্ট',
+  activity_log: 'অ্যাক্টিভিটি লগ',
   backup: 'গুগল ব্যাকআপ ও রিস্টোর',
-  settings: 'সেটিংস ও প্যাকেজ',
+  settings: 'সেটিংস, প্যাকেজ ও POP',
   superadmin: 'সুপার অ্যাডমিন অনুমোদন',
 };
 
@@ -105,12 +129,21 @@ export default function App() {
   const [packages, setPackages] = useState<PackageItem[]>([]);
   const [defaultAreas, setDefaultAreas] = useState<AreaItem[]>([]);
   const [workspaceAreas, setWorkspaceAreas] = useState<AreaItem[]>([]);
+  const [defaultPops, setDefaultPops] = useState<PopItem[]>([]);
+  const [workspacePops, setWorkspacePops] = useState<PopItem[]>([]);
   const [loadingData, setLoadingData] = useState(false);
   const [pdfImportOpen, setPdfImportOpen] = useState(false);
+  const [billGenOpen, setBillGenOpen] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
+  const [packageFilter, setPackageFilter] = useState('all');
   const [areaFilter, setAreaFilter] = useState('all');
+  const [popFilter, setPopFilter] = useState('all');
+  const [balanceFilter, setBalanceFilter] = useState('all');
+  const [expiryFilter, setExpiryFilter] = useState('all');
+  const [sortBy, setSortBy] = useState<CustomerSortOption>('newest');
   const [statusFilter, setStatusFilter] = useState('all');
   const [paymentMethodFilter, setPaymentMethodFilter] = useState('all');
 
@@ -131,6 +164,7 @@ export default function App() {
         full_name: string;
         mobile: string;
         area: string;
+        pop: string;
         address: string;
         package_name: string;
         monthly_bill: number;
@@ -249,6 +283,8 @@ export default function App() {
       setPackages(snapshot.packages);
       setDefaultAreas(snapshot.defaultAreas);
       setWorkspaceAreas(snapshot.workspaceAreas);
+      setDefaultPops(snapshot.defaultPops);
+      setWorkspacePops(snapshot.workspacePops);
       setAllPayments(snapshot.allPayments);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'তথ্য লোড করা যায়নি।';
@@ -294,6 +330,31 @@ export default function App() {
       return {
         ...prev,
         areas: [...prev.areas, area.name].sort((a, b) => a.localeCompare(b, 'bn')),
+      };
+    });
+  }, []);
+
+  const handlePopAdded = useCallback((pop: PopItem) => {
+    if (pop.source === 'default') {
+      setDefaultPops((prev) =>
+        prev.some((p) => p.id === pop.id || p.name.toLowerCase() === pop.name.toLowerCase())
+          ? prev
+          : [...prev, pop].sort((a, b) => a.name.localeCompare(b.name, 'bn'))
+      );
+    } else {
+      setWorkspacePops((prev) =>
+        prev.some((p) => p.id === pop.id || p.name.toLowerCase() === pop.name.toLowerCase())
+          ? prev
+          : [...prev, pop].sort((a, b) => a.name.localeCompare(b.name, 'bn'))
+      );
+    }
+    setDashboard((prev) => {
+      if (!prev) return prev;
+      const existingPops = prev.pops || [];
+      if (existingPops.includes(pop.name)) return prev;
+      return {
+        ...prev,
+        pops: [...existingPops, pop.name].sort((a, b) => a.localeCompare(b, 'bn')),
       };
     });
   }, []);
@@ -387,10 +448,62 @@ export default function App() {
     [allCustomers, today]
   );
 
+  const packageFilterOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of defaultPackages) {
+      if (p.name.trim()) set.add(p.name.trim());
+    }
+    for (const p of packages) {
+      if (p.name.trim()) set.add(p.name.trim());
+    }
+    for (const c of allCustomers) {
+      if (c.package_name.trim()) set.add(c.package_name.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'bn'));
+  }, [defaultPackages, packages, allCustomers]);
+
   const customers = useMemo(
-    () => filterCustomerList(allCustomers, today, searchQuery, areaFilter, statusFilter),
-    [allCustomers, today, searchQuery, areaFilter, statusFilter]
+    () =>
+      filterCustomerList(allCustomers, today, searchQuery, areaFilter, statusFilter, popFilter, {
+        packageFilter,
+        balanceFilter,
+        expiryFilter,
+        sortBy,
+      }),
+    [
+      allCustomers,
+      today,
+      searchQuery,
+      packageFilter,
+      areaFilter,
+      popFilter,
+      balanceFilter,
+      expiryFilter,
+      sortBy,
+      statusFilter,
+    ]
   );
+
+  const hasActiveCustomerFilters =
+    Boolean(searchQuery.trim()) ||
+    packageFilter !== 'all' ||
+    areaFilter !== 'all' ||
+    popFilter !== 'all' ||
+    balanceFilter !== 'all' ||
+    expiryFilter !== 'all' ||
+    statusFilter !== 'all' ||
+    sortBy !== 'newest';
+
+  function resetCustomerFilters() {
+    setSearchQuery('');
+    setPackageFilter('all');
+    setAreaFilter('all');
+    setPopFilter('all');
+    setBalanceFilter('all');
+    setExpiryFilter('all');
+    setSortBy('newest');
+    setStatusFilter('all');
+  }
 
   const payments = useMemo(() => {
     if (paymentMethodFilter === 'all') return allPayments;
@@ -468,8 +581,9 @@ export default function App() {
 
   async function handleDeleteCustomer(id: string) {
     if (!user) return;
+    const targetName = allCustomers.find((c) => c.id === id)?.full_name;
     try {
-      const message = await deleteCustomerRecord(user.workspaceId, id);
+      const message = await deleteCustomerRecord(user.workspaceId, id, targetName, user);
       setDeleteConfirmId(null);
       notify(message);
       await loadWorkspaceData();
@@ -484,6 +598,7 @@ export default function App() {
       full_name: string;
       mobile: string;
       area: string;
+      pop: string;
       address: string;
       package_name: string;
       monthly_bill: number;
@@ -497,6 +612,7 @@ export default function App() {
         full_name: customer.full_name,
         mobile: customer.mobile,
         area: customer.area,
+        pop: customer.pop || '',
         address: customer.address,
         package_name: customer.package_name,
         monthly_bill: customer.monthly_bill,
@@ -518,6 +634,7 @@ export default function App() {
       d.full_name !== c.full_name ||
       d.mobile !== c.mobile ||
       d.area !== c.area ||
+      d.pop !== (c.pop || '') ||
       d.address !== c.address ||
       d.package_name !== c.package_name ||
       d.monthly_bill !== c.monthly_bill ||
@@ -542,6 +659,7 @@ export default function App() {
           full_name: d.full_name,
           mobile: d.mobile,
           area: d.area,
+          pop: d.pop,
           address: d.address,
           package_name: d.package_name,
           monthly_bill: d.monthly_bill,
@@ -550,7 +668,8 @@ export default function App() {
           status: d.status,
           notes: c.notes,
         },
-        c.id
+        c.id,
+        user
       );
       setQuickDrafts((prev) => {
         const next = { ...prev };
@@ -588,6 +707,7 @@ export default function App() {
             full_name: d.full_name,
             mobile: d.mobile,
             area: d.area,
+            pop: d.pop,
             address: d.address,
             package_name: d.package_name,
             monthly_bill: d.monthly_bill,
@@ -596,7 +716,8 @@ export default function App() {
             status: d.status,
             notes: c.notes,
           },
-          c.id
+          c.id,
+          user
         );
         savedCount += 1;
       }
@@ -618,7 +739,12 @@ export default function App() {
       const res = await switchSuperAdminActiveWorkspace(user, homeWsId);
       setUser(res.user);
       setSearchQuery('');
+      setPackageFilter('all');
       setAreaFilter('all');
+      setPopFilter('all');
+      setBalanceFilter('all');
+      setExpiryFilter('all');
+      setSortBy('newest');
       setStatusFilter('all');
       setQuickEditMode(false);
       setQuickDrafts({});
@@ -663,6 +789,7 @@ export default function App() {
   }
 
   const areas = dashboard?.areas || [];
+  const pops = dashboard?.pops || [];
   const company = dashboard?.company || {
     company_name: user.workspaceName || 'শাহাদাৎ ফাইবার নেটওয়ার্ক',
     company_address: 'সেনবাগ, নোয়াখালী',
@@ -680,13 +807,23 @@ export default function App() {
     ...(hasPerm('view_payments')
       ? [{ id: 'payments' as ActiveTab, label: 'বিল ও আদায়', icon: Banknote }]
       : []),
+    ...(canManageWorkspace || hasPerm('view_reports') || hasPerm('view_payments')
+      ? [{ id: 'collection_report' as ActiveTab, label: 'কালেকশন রিপোর্ট', icon: BarChart3 }]
+      : []),
+    ...(canManageWorkspace
+      ? [{ id: 'expenses' as ActiveTab, label: 'খরচ ও লাভ-ক্ষতি', icon: Wallet }]
+      : []),
+    ...(canManageWorkspace || hasPerm('view_customers')
+      ? [{ id: 'inventory' as ActiveTab, label: 'স্টক / ইনভেন্টরি', icon: Boxes }]
+      : []),
     ...(hasPerm('view_reports')
       ? [{ id: 'reports' as ActiveTab, label: 'প্রিন্ট রিপোর্ট', icon: FileText }]
       : []),
     ...(canManageWorkspace
       ? [
+          { id: 'activity_log' as ActiveTab, label: 'অ্যাক্টিভিটি লগ', icon: ClipboardList },
           { id: 'backup' as ActiveTab, label: 'গুগল ব্যাকআপ', icon: Cloud },
-          { id: 'settings' as ActiveTab, label: 'সেটিংস ও প্যাকেজ', icon: Settings },
+          { id: 'settings' as ActiveTab, label: 'সেটিংস, প্যাকেজ ও POP', icon: Settings },
         ]
       : []),
     ...(user.role === 'super_admin'
@@ -725,12 +862,12 @@ export default function App() {
 
         {/* Sidebar */}
         <aside
-          className={`no-print fixed lg:static inset-y-0 left-0 z-50 w-64 app-sidebar border-r flex flex-col justify-between transition-transform duration-200 lg:translate-x-0 ${
+          className={`no-print fixed lg:sticky lg:top-0 lg:h-screen inset-y-0 left-0 z-50 w-64 shrink-0 app-sidebar border-r flex flex-col justify-between overflow-hidden transition-transform duration-200 lg:translate-x-0 ${
             mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
         >
-          <div>
-            <div className="h-16 px-5 border-b app-sidebar-divider flex items-center justify-between">
+          <div className="min-h-0 flex-1 flex flex-col">
+            <div className="h-16 shrink-0 px-5 border-b app-sidebar-divider flex items-center justify-between">
               <span className="text-lg font-bold tracking-tight app-sidebar-title whitespace-nowrap">
                 NetBill Pro
               </span>
@@ -744,7 +881,7 @@ export default function App() {
               </button>
             </div>
 
-            <nav className="p-3 space-y-1">
+            <nav className="p-3 space-y-1 flex-1 overflow-y-auto">
               {navItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = resolvedActiveTab === item.id;
@@ -772,7 +909,7 @@ export default function App() {
             </nav>
           </div>
 
-          <div className="p-4 border-t app-sidebar-divider space-y-3">
+          <div className="shrink-0 p-4 border-t app-sidebar-divider space-y-3">
             <div className="text-xs app-sidebar-muted space-y-0.5">
               <div className="font-semibold app-sidebar-title truncate">
                 {company.company_name || user.workspaceName}
@@ -801,7 +938,7 @@ export default function App() {
               <LogOut className="w-3.5 h-3.5" />
               <span>লগআউট</span>
             </button>
-            <div className="pt-2 text-center text-[10px] opacity-70 leading-tight">
+            <div className="pt-2 text-center text-[10px] app-sidebar-muted opacity-80 leading-tight">
               Software by AR enterprise
             </div>
           </div>
@@ -935,6 +1072,14 @@ export default function App() {
                       </div>
                     </div>
                   </section>
+                )}
+
+                {!dashboard?.summaryHidden && hasPerm('view_dashboard_summary') && (
+                  <DashboardCharts
+                    allCustomers={allCustomers}
+                    allPayments={allPayments}
+                    today={today}
+                  />
                 )}
 
                 {(hasPerm('view_customers') || hasPerm('view_payments')) && (
@@ -1129,34 +1274,135 @@ export default function App() {
                   ))}
                 </div>
 
-                <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-3 flex-1">
-                    <div className="relative flex-1 min-w-[220px] max-w-sm">
-                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3.5">
+                  {/* Search & Multi-Filter Row matching user layout */}
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <div className="relative flex-1 min-w-[240px] sm:min-w-[300px] lg:max-w-md">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
                         type="text"
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder="নাম, মোবাইল, PPPoE বা আইডি দিয়ে খুঁজুন..."
-                        className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                        placeholder="নাম, ইউজারনেম, আইডি, মোবাইল, NID, IP বা ঠিকানা..."
+                        className="w-full pl-10 pr-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-500"
                       />
                     </div>
 
-                    <select
-                      value={areaFilter}
-                      onChange={(e) => setAreaFilter(e.target.value)}
-                      className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-                    >
-                      <option value="all">সব এলাকা</option>
-                      {areas.map((a) => (
-                        <option key={a} value={a}>
-                          {a}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="relative">
+                      <select
+                        value={packageFilter}
+                        onChange={(e) => setPackageFilter(e.target.value)}
+                        aria-label="প্যাকেজ ফিল্টার"
+                        className="appearance-none min-w-[140px] pl-3.5 pr-9 py-2.5 text-sm text-slate-800 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 cursor-pointer"
+                      >
+                        <option value="all">সব প্যাকেজ</option>
+                        {packageFilterOptions.map((pkgName) => (
+                          <option key={pkgName} value={pkgName}>
+                            {pkgName}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="w-4 h-4 text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    </div>
+
+                    <div className="relative">
+                      <select
+                        value={areaFilter}
+                        onChange={(e) => setAreaFilter(e.target.value)}
+                        aria-label="এরিয়া ফিল্টার"
+                        className="appearance-none min-w-[130px] pl-3.5 pr-9 py-2.5 text-sm text-slate-800 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 cursor-pointer"
+                      >
+                        <option value="all">সব এরিয়া</option>
+                        {areas.map((a) => (
+                          <option key={a} value={a}>
+                            {a}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="w-4 h-4 text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    </div>
+
+                    <div className="relative">
+                      <select
+                        value={popFilter}
+                        onChange={(e) => setPopFilter(e.target.value)}
+                        aria-label="POP ফিল্টার"
+                        className="appearance-none min-w-[130px] pl-3.5 pr-9 py-2.5 text-sm text-slate-800 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 cursor-pointer"
+                      >
+                        <option value="all">সব POP</option>
+                        {pops.map((p) => (
+                          <option key={p} value={p}>
+                            {p}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="w-4 h-4 text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    </div>
+
+                    <div className="relative">
+                      <select
+                        value={balanceFilter}
+                        onChange={(e) => setBalanceFilter(e.target.value)}
+                        aria-label="ব্যালেন্স ফিল্টার"
+                        className="appearance-none min-w-[135px] pl-3.5 pr-9 py-2.5 text-sm text-slate-800 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 cursor-pointer"
+                      >
+                        <option value="all">সব ব্যালেন্স</option>
+                        <option value="due">বকেয়া আছে</option>
+                        <option value="paid">পরিশোধিত (৳০)</option>
+                        <option value="advance">অগ্রিম / ক্রেডিট</option>
+                      </select>
+                      <ChevronDown className="w-4 h-4 text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    </div>
+
+                    <div className="relative">
+                      <select
+                        value={expiryFilter}
+                        onChange={(e) => setExpiryFilter(e.target.value)}
+                        aria-label="মেয়াদ ফিল্টার"
+                        className="appearance-none min-w-[130px] pl-3.5 pr-9 py-2.5 text-sm text-slate-800 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 cursor-pointer"
+                      >
+                        <option value="all">সব মেয়াদ</option>
+                        <option value="expired">মেয়াদোত্তীর্ণ</option>
+                        <option value="expiring_today">আজ মেয়াদ শেষ</option>
+                        <option value="expiring_3d">৩ দিনের মধ্যে শেষ</option>
+                        <option value="expiring_7d">৭ দিনের মধ্যে শেষ</option>
+                        <option value="valid">মেয়াদ সচল</option>
+                      </select>
+                      <ChevronDown className="w-4 h-4 text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    </div>
+
+                    <div className="relative">
+                      <select
+                        value={sortBy}
+                        onChange={(e) => setSortBy(e.target.value as CustomerSortOption)}
+                        aria-label="সাজানোর ক্রম"
+                        className="appearance-none min-w-[130px] pl-3.5 pr-9 py-2.5 text-sm text-slate-800 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 cursor-pointer"
+                      >
+                        <option value="newest">নতুন আগে</option>
+                        <option value="oldest">পুরনো আগে</option>
+                        <option value="name_asc">নাম (A-Z / ক-হ)</option>
+                        <option value="due_desc">বেশি বকেয়া আগে</option>
+                        <option value="expiry_asc">মেয়াদ আগে শেষ</option>
+                        <option value="expiry_desc">মেয়াদ পরে শেষ</option>
+                        <option value="bill_desc">বেশি বিল আগে</option>
+                      </select>
+                      <ChevronDown className="w-4 h-4 text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    </div>
+
+                    {hasActiveCustomerFilters && (
+                      <button
+                        type="button"
+                        onClick={resetCustomerFilters}
+                        className="inline-flex items-center gap-1 px-3 py-2.5 text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer whitespace-nowrap"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>রিসেট</span>
+                      </button>
+                    )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
+                  {/* Status tabs & Actions Row */}
+                  <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
                     <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
                       {[
                         { id: 'all', label: 'সবাই', count: customerCounts.all },
@@ -1226,6 +1472,17 @@ export default function App() {
                       )
                     )}
 
+                    {isSuperAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => setPdfImportOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer whitespace-nowrap"
+                      >
+                        <Database className="w-4 h-4 text-blue-700" />
+                        <span>এক্সেল / CSV ইমপোর্ট</span>
+                      </button>
+                    )}
+
                     {isSuperAdmin && allCustomers.length > 0 && (
                       <button
                         type="button"
@@ -1249,6 +1506,81 @@ export default function App() {
                             : `অল সিলেক্ট (${allCustomers.length})`}
                         </span>
                       </button>
+                    )}
+
+                    {canManageWorkspace && (
+                      <button
+                        type="button"
+                        disabled={allCustomers.length === 0}
+                        onClick={() => setBillGenOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
+                      >
+                        <CalendarPlus className="w-4 h-4" />
+                        <span>মাসিক বিল জেনারেট</span>
+                      </button>
+                    )}
+
+                    {(hasPerm('view_customers') || canManageWorkspace) && (
+                      <div className="relative">
+                        <button
+                          type="button"
+                          disabled={customers.length === 0}
+                          onClick={() => setExportMenuOpen((prev) => !prev)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
+                        >
+                          <Download className="w-4 h-4" />
+                          <span>এক্সপোর্ট</span>
+                          <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
+                        </button>
+                        {exportMenuOpen && (
+                          <>
+                            <div
+                              className="fixed inset-0 z-20"
+                              onClick={() => setExportMenuOpen(false)}
+                            />
+                            <div className="absolute right-0 mt-1.5 w-52 bg-white border border-slate-200 rounded-xl shadow-lg py-1 z-30 text-xs">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  exportCustomersToSpreadsheet(customers, 'xlsx', `customers-${today}`);
+                                  setExportMenuOpen(false);
+                                  notify(`${customers.length} জন গ্রাহকের তালিকা Excel (.xlsx) হিসেবে ডাউনলোড হয়েছে।`);
+                                }}
+                                className="w-full text-left px-3.5 py-2 hover:bg-slate-50 text-slate-800 font-medium cursor-pointer"
+                              >
+                                বর্তমান তালিকা (.xlsx)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  exportCustomersToSpreadsheet(customers, 'csv', `customers-${today}`);
+                                  setExportMenuOpen(false);
+                                  notify(`${customers.length} জন গ্রাহকের তালিকা CSV হিসেবে ডাউনলোড হয়েছে।`);
+                                }}
+                                className="w-full text-left px-3.5 py-2 hover:bg-slate-50 text-slate-800 font-medium cursor-pointer"
+                              >
+                                বর্তমান তালিকা (.csv)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const dueList = allCustomers.filter((c) => c.balance < 0);
+                                  if (dueList.length === 0) {
+                                    notify('বর্তমানে কোনো বকেয়া গ্রাহক নেই।', true);
+                                  } else {
+                                    exportCustomersToSpreadsheet(dueList, 'xlsx', `due-customers-${today}`);
+                                    notify(`${dueList.length} জন বকেয়া গ্রাহকের তালিকা Excel হিসেবে ডাউনলোড হয়েছে।`);
+                                  }
+                                  setExportMenuOpen(false);
+                                }}
+                                className="w-full text-left px-3.5 py-2 hover:bg-slate-50 text-red-700 font-medium border-t border-slate-100 cursor-pointer"
+                              >
+                                শুধু বকেয়া তালিকা (.xlsx)
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
                     )}
 
                     {(hasPerm('collect_bill') || hasPerm('view_reports')) && (
@@ -1323,7 +1655,7 @@ export default function App() {
                           )}
                           <th className="py-3 px-4 font-semibold">আইডি / PPPoE</th>
                           <th className="py-3 px-4 font-semibold">গ্রাহকের নাম ও মোবাইল</th>
-                          <th className="py-3 px-4 font-semibold">এলাকা</th>
+                          <th className="py-3 px-4 font-semibold">এলাকা / POP</th>
                           <th className="py-3 px-4 font-semibold">প্যাকেজ ও বিল</th>
                           <th className="py-3 px-4 font-semibold">মেয়াদ</th>
                           <th className="py-3 px-4 font-semibold text-right">ব্যালেন্স / বকেয়া</th>
@@ -1345,9 +1677,7 @@ export default function App() {
                                 কোনো গ্রাহক পাওয়া যায়নি। নতুন গ্রাহক যুক্ত করতে উপরের "নতুন গ্রাহক" বাটনে ক্লিক করুন।
                               </div>
                               {allCustomers.length === 0 &&
-                                searchQuery === '' &&
-                                areaFilter === 'all' &&
-                                statusFilter === 'all' &&
+                                !hasActiveCustomerFilters &&
                                 user.role === 'super_admin' && (
                                   <div>
                                     <button
@@ -1356,7 +1686,7 @@ export default function App() {
                                       className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer"
                                     >
                                       <Database className="w-4 h-4" />
-                                      <span>PDF / CSV তালিকা ইমপোর্ট করুন</span>
+                                      <span>এক্সেল / CSV তালিকা ইমপোর্ট করুন</span>
                                     </button>
                                   </div>
                                 )}
@@ -1373,6 +1703,7 @@ export default function App() {
                               const fullNameVal = draft?.full_name ?? c.full_name;
                               const mobileVal = draft?.mobile ?? c.mobile;
                               const areaVal = draft?.area ?? c.area;
+                              const popVal = draft?.pop ?? (c.pop || '');
                               const addressVal = draft?.address ?? c.address;
                               const pkgVal = draft?.package_name ?? c.package_name;
                               const billVal = draft?.monthly_bill ?? c.monthly_bill;
@@ -1452,6 +1783,44 @@ export default function App() {
                                         !defaultAreas.some((da) => da.name === areaVal) &&
                                         !workspaceAreas.some((wa) => wa.name === areaVal) && (
                                           <option value={areaVal}>{areaVal}</option>
+                                        )}
+                                    </select>
+                                    <select
+                                      value={popVal}
+                                      onChange={(e) => updateQuickDraft(c, { pop: e.target.value })}
+                                      aria-label="POP"
+                                      className="w-full px-2 py-1 text-xs border border-slate-300 rounded bg-white focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                    >
+                                      <option value="">POP নেই</option>
+                                      {defaultPops.length > 0 && (
+                                        <optgroup label="ডিফল্ট POP (অ্যাডমিন)">
+                                          {defaultPops.map((pop) => (
+                                            <option key={`def_${pop.id}`} value={pop.name}>
+                                              {pop.name}
+                                            </option>
+                                          ))}
+                                        </optgroup>
+                                      )}
+                                      {workspacePops.length > 0 && (
+                                        <optgroup label="নিজস্ব POP (ISP)">
+                                          {workspacePops
+                                            .filter(
+                                              (wp) =>
+                                                !defaultPops.some(
+                                                  (dp) => dp.name.toLowerCase() === wp.name.toLowerCase()
+                                                )
+                                            )
+                                            .map((pop) => (
+                                              <option key={`ws_${pop.id}`} value={pop.name}>
+                                                {pop.name}
+                                              </option>
+                                            ))}
+                                        </optgroup>
+                                      )}
+                                      {popVal &&
+                                        !defaultPops.some((dp) => dp.name === popVal) &&
+                                        !workspacePops.some((wp) => wp.name === popVal) && (
+                                          <option value={popVal}>{popVal}</option>
                                         )}
                                     </select>
                                     <input
@@ -1611,7 +1980,10 @@ export default function App() {
                                   <div className="text-xs font-mono text-slate-500 tabular-nums">{c.mobile}</div>
                                 </td>
                                 <td className="py-2.5 px-4 text-xs text-slate-700">
-                                  <div>{c.area}</div>
+                                  <div>
+                                    {c.area}
+                                    {c.pop ? <span className="text-slate-500"> · {c.pop}</span> : null}
+                                  </div>
                                   {c.address && <div className="text-slate-400 truncate max-w-[160px]">{c.address}</div>}
                                 </td>
                                 <td className="py-2.5 px-4 text-xs">
@@ -1811,8 +2183,17 @@ export default function App() {
                                 {p.previous_expiry} → <span className="font-semibold">{p.new_expiry}</span>
                               </td>
                               <td className="py-2.5 px-4 text-xs text-slate-600">{p.collected_by}</td>
-                              <td className="py-2.5 px-4 text-right font-mono font-bold tabular-nums text-emerald-700">
-                                {formatTaka(p.amount)}
+                              <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                                <div className="font-bold text-emerald-700">
+                                  {formatTaka(p.amount)}
+                                </div>
+                                {((p.discount ?? 0) > 0 || p.is_partial) && (
+                                  <div className="text-[11px] font-sans text-amber-700">
+                                    {(p.discount ?? 0) > 0 ? `ছাড়: ${formatTaka(p.discount ?? 0)}` : ''}
+                                    {(p.discount ?? 0) > 0 && p.is_partial ? ' · ' : ''}
+                                    {p.is_partial ? 'আংশিক' : ''}
+                                  </div>
+                                )}
                               </td>
                               <td className="py-2.5 px-4 text-right">
                                 <button
@@ -1841,6 +2222,47 @@ export default function App() {
               </section>
             )}
 
+            {/* COLLECTION REPORT VIEW (AREA / POP / COLLECTOR) */}
+            {resolvedActiveTab === 'collection_report' &&
+              (canManageWorkspace || hasPerm('view_reports') || hasPerm('view_payments')) && (
+                <CollectionReportView
+                  allPayments={allPayments}
+                  allCustomers={allCustomers}
+                  today={today}
+                  companyName={company.company_name}
+                  companyAddress={company.company_address}
+                  companyPhone={company.company_phone}
+                />
+              )}
+
+            {/* EXPENSES & PROFIT/LOSS VIEW */}
+            {resolvedActiveTab === 'expenses' && canManageWorkspace && (
+              <ExpensesView
+                workspaceId={user.workspaceId}
+                currentUser={user}
+                allPayments={allPayments}
+                today={today}
+                onNotify={notify}
+              />
+            )}
+
+            {/* INVENTORY / STOCK TRACKER VIEW */}
+            {resolvedActiveTab === 'inventory' &&
+              (canManageWorkspace || hasPerm('view_customers')) && (
+                <InventoryView
+                  workspaceId={user.workspaceId}
+                  currentUser={user}
+                  canEdit={canManageWorkspace}
+                  pops={pops}
+                  onNotify={notify}
+                />
+              )}
+
+            {/* ACTIVITY LOG VIEW */}
+            {resolvedActiveTab === 'activity_log' && canManageWorkspace && (
+              <ActivityLogView workspaceId={user.workspaceId} onNotify={notify} />
+            )}
+
             {/* PRINT REPORT VIEW */}
             {resolvedActiveTab === 'reports' && hasPerm('view_reports') && (
               <PrintReportView
@@ -1857,6 +2279,7 @@ export default function App() {
                 today={today}
                 workspaceId={user.workspaceId}
                 workspaceName={company.company_name || user.workspaceName}
+                customerCount={allCustomers.length}
                 userRole={user.role}
                 onRestored={loadWorkspaceData}
                 onNotify={notify}
@@ -1871,6 +2294,8 @@ export default function App() {
                 packages={packages}
                 defaultAreas={defaultAreas}
                 workspaceAreas={workspaceAreas}
+                defaultPops={defaultPops}
+                workspacePops={workspacePops}
                 userRole={user.role}
                 currentUserId={user.sub}
                 onRefresh={loadWorkspaceData}
@@ -1887,7 +2312,12 @@ export default function App() {
                   setUser(nextUser);
                   if (nextUser.workspaceId !== user.workspaceId) {
                     setSearchQuery('');
+                    setPackageFilter('all');
                     setAreaFilter('all');
+                    setPopFilter('all');
+                    setBalanceFilter('all');
+                    setExpiryFilter('all');
+                    setSortBy('newest');
                     setStatusFilter('all');
                     setQuickEditMode(false);
                     setQuickDrafts({});
@@ -1910,12 +2340,16 @@ export default function App() {
         {customerModalOpen && (editingCustomer ? hasPerm('edit_customer') : hasPerm('add_customer')) && (
           <CustomerModal
             workspaceId={user.workspaceId}
+            currentUser={user}
             defaultPackages={defaultPackages}
             packages={packages}
             onPackageAdded={handlePackageAdded}
             defaultAreas={defaultAreas}
             workspaceAreas={workspaceAreas}
             onAreaAdded={handleAreaAdded}
+            defaultPops={defaultPops}
+            workspacePops={workspacePops}
+            onPopAdded={handlePopAdded}
             today={today}
             editingCustomer={editingCustomer}
             onClose={() => {
@@ -1925,6 +2359,21 @@ export default function App() {
             onSaved={async (msg) => {
               setCustomerModalOpen(false);
               setEditingCustomer(null);
+              notify(msg);
+              await loadWorkspaceData();
+            }}
+          />
+        )}
+
+        {/* Monthly Auto-Bill Generator Modal */}
+        {billGenOpen && canManageWorkspace && (
+          <MonthlyBillGeneratorModal
+            workspaceId={user.workspaceId}
+            currentUser={user}
+            allCustomers={allCustomers}
+            today={today}
+            onClose={() => setBillGenOpen(false)}
+            onGenerated={async (msg) => {
               notify(msg);
               await loadWorkspaceData();
             }}
@@ -1959,11 +2408,12 @@ export default function App() {
           />
         )}
 
-        {/* Super Admin PDF Upload & Import Modal */}
+        {/* Super Admin Excel / CSV / ODS Import Modal */}
         {pdfImportOpen && user.role === 'super_admin' && (
-          <PdfImportModal
+          <SpreadsheetImportModal
             workspaceId={user.workspaceId}
             workspaceName={company.company_name || user.workspaceName}
+            existingCustomerCount={allCustomers.length}
             today={today}
             onClose={() => setPdfImportOpen(false)}
             onImported={async () => {
@@ -2056,9 +2506,7 @@ export default function App() {
         <BulkCustomerMemoModal
           workspaceId={user.workspaceId}
           filteredCustomers={customers}
-          isFiltered={
-            Boolean(searchQuery.trim()) || areaFilter !== 'all' || statusFilter !== 'all'
-          }
+          isFiltered={hasActiveCustomerFilters}
           today={today}
           company={company}
           onClose={() => setBulkMemoOpen(false)}

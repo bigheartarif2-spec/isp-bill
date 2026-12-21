@@ -7,6 +7,7 @@ import {
   PauseCircle,
   PlayCircle,
   Plus,
+  RadioTower,
   Save,
   Shield,
   Trash2,
@@ -18,8 +19,10 @@ import { formatTaka } from '../lib/api';
 import {
   addWorkspaceArea,
   addWorkspacePackage,
+  addWorkspacePop,
   deleteWorkspaceArea,
   deleteWorkspacePackage,
+  deleteWorkspacePop,
   fetchWorkspaceSettings,
   fetchWorkspaceTeam,
   inviteWorkspaceStaff,
@@ -29,7 +32,7 @@ import {
   updateWorkspaceMemberPermissions,
 } from '../lib/firestoreService';
 import { APP_THEMES, applyTheme, getStoredThemeId, type AppThemeId } from '../lib/theme';
-import type { AreaItem, PackageItem, StaffPermissions, WorkspaceUser } from '../types/isp';
+import type { AreaItem, PackageItem, PopItem, StaffPermissions, WorkspaceUser } from '../types/isp';
 
 const DEFAULT_STAFF_PERMISSIONS: StaffPermissions = {
   view_dashboard_summary: false,
@@ -158,6 +161,8 @@ interface SettingsViewProps {
   packages: PackageItem[];
   defaultAreas: AreaItem[];
   workspaceAreas: AreaItem[];
+  defaultPops: PopItem[];
+  workspacePops: PopItem[];
   userRole: 'super_admin' | 'owner' | 'staff';
   currentUserId: string;
   onRefresh: () => void;
@@ -170,6 +175,8 @@ export function SettingsView({
   packages,
   defaultAreas,
   workspaceAreas,
+  defaultPops,
+  workspacePops,
   userRole,
   currentUserId,
   onRefresh,
@@ -193,6 +200,9 @@ export function SettingsView({
 
   const [newAreaName, setNewAreaName] = useState('');
   const [savingArea, setSavingArea] = useState(false);
+
+  const [newPopName, setNewPopName] = useState('');
+  const [savingPop, setSavingPop] = useState(false);
 
   const canManageTeam = userRole === 'super_admin' || userRole === 'owner';
   const [teamUsers, setTeamUsers] = useState<WorkspaceUser[]>([]);
@@ -320,6 +330,33 @@ export function SettingsView({
       onRefresh();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'এলাকা মুছে ফেলা যায়নি।', true);
+    }
+  }
+
+  async function handleAddPop(e: FormEvent) {
+    e.preventDefault();
+    const trimmed = newPopName.trim();
+    if (!trimmed) return;
+    setSavingPop(true);
+    try {
+      await addWorkspacePop(workspaceId, trimmed);
+      setNewPopName('');
+      onNotify(`POP "${trimmed}" যুক্ত হয়েছে।`);
+      onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'POP যোগ করা যায়নি।', true);
+    } finally {
+      setSavingPop(false);
+    }
+  }
+
+  async function handleDeletePop(popId: string) {
+    try {
+      await deleteWorkspacePop(workspaceId, popId);
+      onNotify('নিজস্ব POP মুছে ফেলা হয়েছে।');
+      onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'POP মুছে ফেলা যায়নি।', true);
     }
   }
 
@@ -761,6 +798,88 @@ export function SettingsView({
                       type="button"
                       onClick={() => void handleDeleteArea(area.id)}
                       aria-label="এলাকা মুছুন"
+                      className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-red-50 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* POP (Point of Presence) List Management */}
+      <div className="xl:col-span-12 bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+        <div className="flex items-center gap-2.5">
+          <RadioTower className="w-5 h-5 text-blue-700 shrink-0" />
+          <div>
+            <h3 className="text-base font-bold text-slate-900">POP তালিকা (পয়েন্ট অব প্রেজেন্স)</h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              গ্রাহক যুক্ত, এডিট ও ফাইল ইমপোর্ট করার সময় আপনার নির্ধারিত ডিফল্ট ও নিজস্ব POP গুলো ড্রপডাউনে দেখা যাবে।
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleAddPop} className="flex flex-col sm:flex-row gap-3 pb-4 border-b border-slate-200">
+          <input
+            type="text"
+            required
+            maxLength={80}
+            value={newPopName}
+            onChange={(e) => setNewPopName(e.target.value)}
+            placeholder="নতুন নিজস্ব POP-এর নাম লিখুন (যেমন: মেইন POP, বাজার OLT, উত্তর পাড়া POP)"
+            className="flex-1 px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+          />
+          <button
+            type="submit"
+            disabled={savingPop}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{savingPop ? 'যোগ হচ্ছে...' : 'POP যোগ করুন'}</span>
+          </button>
+        </form>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="space-y-2.5">
+            <h4 className="text-xs font-bold text-slate-700">
+              ডিফল্ট POP (সুপার অ্যাডমিন কর্তৃক নির্ধারিত) — {defaultPops.length} টি
+            </h4>
+            {defaultPops.length === 0 ? (
+              <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                এখনো কোনো ডিফল্ট POP যোগ করা হয়নি।
+              </p>
+            ) : (
+              <div className="border border-slate-200 rounded-lg divide-y divide-slate-200">
+                {defaultPops.map((pop) => (
+                  <div key={pop.id} className="px-3.5 py-2.5 flex items-center justify-between text-sm">
+                    <span className="font-medium text-slate-800">{pop.name}</span>
+                    <span className="text-[11px] font-medium text-slate-500">ডিফল্ট</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2.5">
+            <h4 className="text-xs font-bold text-slate-700">
+              আপনার নিজস্ব POP (ISP) — {workspacePops.length} টি
+            </h4>
+            {workspacePops.length === 0 ? (
+              <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                এখনো কোনো নিজস্ব POP যোগ করা হয়নি। উপরের বক্স থেকে যোগ করুন।
+              </p>
+            ) : (
+              <div className="border border-slate-200 rounded-lg divide-y divide-slate-200">
+                {workspacePops.map((pop) => (
+                  <div key={pop.id} className="px-3.5 py-2 flex items-center justify-between gap-3 text-sm">
+                    <span className="font-medium text-slate-900">{pop.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeletePop(pop.id)}
+                      aria-label="POP মুছুন"
                       className="p-1.5 text-slate-400 hover:text-red-600 rounded-md hover:bg-red-50 cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />

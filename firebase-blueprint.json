@@ -322,6 +322,27 @@
       },
       "required": ["name", "createdAt", "updatedAt"]
     },
+    "Pop": {
+      "title": "Pop",
+      "description": "POP (Point of Presence / distribution node) label configured globally by Super Admin or locally per ISP workspace.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["name", "createdAt", "updatedAt"]
+    },
     "Customer": {
       "title": "Customer",
       "description": "ISP subscriber profile, package assignment, expiry date, and balance ledger.",
@@ -351,6 +372,10 @@
           "type": "string",
           "maxLength": 80
         },
+        "pop": {
+          "type": "string",
+          "maxLength": 80
+        },
         "address": {
           "type": "string",
           "maxLength": 240
@@ -377,6 +402,10 @@
         "notes": {
           "type": "string",
           "maxLength": 400
+        },
+        "lastBilledMonth": {
+          "type": "string",
+          "maxLength": 7
         },
         "createdAt": {
           "type": "string",
@@ -429,6 +458,20 @@
         },
         "amount": {
           "type": "number"
+        },
+        "discount": {
+          "type": "number"
+        },
+        "isPartial": {
+          "type": "boolean"
+        },
+        "area": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "pop": {
+          "type": "string",
+          "maxLength": 80
         },
         "method": {
           "type": "string",
@@ -489,6 +532,235 @@
         "paidAt",
         "createdAt"
       ]
+    },
+    "BillingRun": {
+      "title": "BillingRun",
+      "description": "Immutable record of a monthly automatic bill generation run.",
+      "type": "object",
+      "properties": {
+        "month": {
+          "type": "string",
+          "maxLength": 7
+        },
+        "billedCount": {
+          "type": "number"
+        },
+        "skippedCount": {
+          "type": "number"
+        },
+        "totalAmount": {
+          "type": "number"
+        },
+        "includeDisabled": {
+          "type": "boolean"
+        },
+        "runBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "runByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "month",
+        "billedCount",
+        "skippedCount",
+        "totalAmount",
+        "includeDisabled",
+        "runBy",
+        "runByUid",
+        "createdAt"
+      ]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Workspace operational expense entry for profit and loss tracking.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "category": {
+          "type": "string",
+          "enum": ["bandwidth", "salary", "fiber_onu", "rent", "electricity", "other"]
+        },
+        "amount": {
+          "type": "number"
+        },
+        "expenseDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "monthKey": {
+          "type": "string",
+          "maxLength": 7
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "title",
+        "category",
+        "amount",
+        "expenseDate",
+        "monthKey",
+        "note",
+        "createdBy",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "ISP equipment and stock item tracked per POP or staff member.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "enum": ["router", "onu", "fiber_cable", "patch_cord", "media_converter", "splitter", "other"]
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "unitCost": {
+          "type": "number"
+        },
+        "assignedTo": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "pop": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["in_stock", "assigned", "faulty"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "name",
+        "category",
+        "quantity",
+        "unit",
+        "unitCost",
+        "assignedTo",
+        "pop",
+        "status",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Append-only audit log recording staff and owner actions inside a workspace.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "bill_collect",
+            "bill_generate",
+            "customer_create",
+            "customer_update",
+            "customer_delete",
+            "expense_create",
+            "expense_update",
+            "expense_delete",
+            "inventory_create",
+            "inventory_update",
+            "inventory_delete"
+          ]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "targetName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "actorName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "actorRole": {
+          "type": "string",
+          "enum": ["super_admin", "owner", "staff"]
+        },
+        "actorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "action",
+        "summary",
+        "targetName",
+        "actorName",
+        "actorRole",
+        "actorUid",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -499,6 +771,10 @@
     "/defaultAreas/{areaId}": {
       "schema": { "$ref": "#/entities/Area" },
       "description": "Global default ISP service areas managed by Super Admin and visible to all verified ISP users."
+    },
+    "/defaultPops/{popId}": {
+      "schema": { "$ref": "#/entities/Pop" },
+      "description": "Global default ISP POP stations managed by Super Admin and visible to all verified ISP users."
     },
     "/defaultPackages/{packageId}": {
       "schema": { "$ref": "#/entities/Package" },
@@ -536,6 +812,10 @@
       "schema": { "$ref": "#/entities/Area" },
       "description": "Custom ISP service areas configured within a workspace."
     },
+    "/workspaces/{workspaceId}/pops/{popId}": {
+      "schema": { "$ref": "#/entities/Pop" },
+      "description": "Custom ISP POP stations configured within a workspace."
+    },
     "/workspaces/{workspaceId}/customers/{customerId}": {
       "schema": { "$ref": "#/entities/Customer" },
       "description": "ISP customers belonging to the workspace."
@@ -543,6 +823,22 @@
     "/workspaces/{workspaceId}/payments/{paymentId}": {
       "schema": { "$ref": "#/entities/Payment" },
       "description": "Collected bill payments belonging to the workspace."
+    },
+    "/workspaces/{workspaceId}/billingRuns/{runId}": {
+      "schema": { "$ref": "#/entities/BillingRun" },
+      "description": "Monthly auto-billing execution history for the workspace."
+    },
+    "/workspaces/{workspaceId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Operational expenses for monthly profit/loss tracking."
+    },
+    "/workspaces/{workspaceId}/inventory/{itemId}": {
+      "schema": { "$ref": "#/entities/InventoryItem" },
+      "description": "Hardware stock and equipment assignments for the workspace."
+    },
+    "/workspaces/{workspaceId}/activityLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "Append-only staff and owner audit activity logs."
     }
   }
 }

@@ -240,6 +240,14 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPop(data) {
+      return data.keys().hasAll(['name', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidCustomer(data) {
       return data.keys().hasAll([
           'customerCode',
@@ -265,6 +273,7 @@ service cloud.firestore {
           'fullName',
           'mobile',
           'area',
+          'pop',
           'address',
           'packageName',
           'monthlyBill',
@@ -272,6 +281,7 @@ service cloud.firestore {
           'balance',
           'status',
           'notes',
+          'lastBilledMonth',
           'createdAt',
           'updatedAt'
         ])
@@ -281,6 +291,7 @@ service cloud.firestore {
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
         && data.mobile is string && data.mobile.size() >= 1 && data.mobile.size() <= 32
         && data.area is string && data.area.size() >= 1 && data.area.size() <= 80
+        && (!('pop' in data) || (data.pop is string && data.pop.size() <= 80))
         && data.address is string && data.address.size() <= 240
         && data.packageName is string && data.packageName.size() >= 1 && data.packageName.size() <= 80
         && data.monthlyBill is number && data.monthlyBill >= 0
@@ -288,6 +299,7 @@ service cloud.firestore {
         && data.balance is number
         && data.status in ['active', 'disabled']
         && data.notes is string && data.notes.size() <= 400
+        && (!('lastBilledMonth' in data) || (data.lastBilledMonth is string && data.lastBilledMonth.size() <= 7))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -316,6 +328,10 @@ service cloud.firestore {
           'pppoeUsername',
           'fullName',
           'amount',
+          'discount',
+          'isPartial',
+          'area',
+          'pop',
           'method',
           'previousBalance',
           'newBalance',
@@ -331,7 +347,12 @@ service cloud.firestore {
         && data.customerCode is string && data.customerCode.size() <= 40
         && data.pppoeUsername is string && data.pppoeUsername.size() <= 80
         && data.fullName is string && data.fullName.size() <= 120
-        && data.amount is number && data.amount > 0
+        && data.amount is number && data.amount >= 0
+        && (!('discount' in data) || (data.discount is number && data.discount >= 0))
+        && (data.amount > 0 || (('discount' in data) && data.discount is number && data.discount > 0))
+        && (!('isPartial' in data) || data.isPartial is bool)
+        && (!('area' in data) || (data.area is string && data.area.size() <= 80))
+        && (!('pop' in data) || (data.pop is string && data.pop.size() <= 80))
         && data.method in ['Cash', 'bKash', 'Nagad']
         && data.previousBalance is number
         && data.newBalance is number
@@ -341,6 +362,154 @@ service cloud.firestore {
         && isValidId(data.collectedByUid)
         && data.note is string && data.note.size() <= 240
         && data.paidAt is string && data.paidAt.size() <= 25
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBillingRun(data) {
+      return data.keys().hasAll([
+          'month',
+          'billedCount',
+          'skippedCount',
+          'totalAmount',
+          'includeDisabled',
+          'runBy',
+          'runByUid',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'month',
+          'billedCount',
+          'skippedCount',
+          'totalAmount',
+          'includeDisabled',
+          'runBy',
+          'runByUid',
+          'createdAt'
+        ])
+        && data.month is string && data.month.size() == 7 && data.month.matches('^\\d{4}-\\d{2}$')
+        && data.billedCount is number && data.billedCount >= 0
+        && data.skippedCount is number && data.skippedCount >= 0
+        && data.totalAmount is number && data.totalAmount >= 0
+        && data.includeDisabled is bool
+        && data.runBy is string && data.runBy.size() <= 120
+        && isValidId(data.runByUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidExpense(data) {
+      return data.keys().hasAll([
+          'title',
+          'category',
+          'amount',
+          'expenseDate',
+          'monthKey',
+          'note',
+          'createdBy',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title',
+          'category',
+          'amount',
+          'expenseDate',
+          'monthKey',
+          'note',
+          'createdBy',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.category in ['bandwidth', 'salary', 'fiber_onu', 'rent', 'electricity', 'other']
+        && data.amount is number && data.amount > 0
+        && isValidDateYmd(data.expenseDate)
+        && data.monthKey is string && data.monthKey.size() == 7 && data.monthKey.matches('^\\d{4}-\\d{2}$')
+        && data.note is string && data.note.size() <= 240
+        && data.createdBy is string && data.createdBy.size() <= 120
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryItem(data) {
+      return data.keys().hasAll([
+          'name',
+          'category',
+          'quantity',
+          'unit',
+          'unitCost',
+          'assignedTo',
+          'pop',
+          'status',
+          'notes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name',
+          'category',
+          'quantity',
+          'unit',
+          'unitCost',
+          'assignedTo',
+          'pop',
+          'status',
+          'notes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.category in ['router', 'onu', 'fiber_cable', 'patch_cord', 'media_converter', 'splitter', 'other']
+        && data.quantity is number && data.quantity >= 0
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30
+        && data.unitCost is number && data.unitCost >= 0
+        && data.assignedTo is string && data.assignedTo.size() <= 120
+        && data.pop is string && data.pop.size() <= 80
+        && data.status in ['in_stock', 'assigned', 'faulty']
+        && data.notes is string && data.notes.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll([
+          'action',
+          'summary',
+          'targetName',
+          'actorName',
+          'actorRole',
+          'actorUid',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'action',
+          'summary',
+          'targetName',
+          'actorName',
+          'actorRole',
+          'actorUid',
+          'createdAt'
+        ])
+        && data.action in [
+          'bill_collect',
+          'bill_generate',
+          'customer_create',
+          'customer_update',
+          'customer_delete',
+          'expense_create',
+          'expense_update',
+          'expense_delete',
+          'inventory_create',
+          'inventory_update',
+          'inventory_delete'
+        ]
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 300
+        && data.targetName is string && data.targetName.size() <= 120
+        && data.actorName is string && data.actorName.size() <= 120
+        && data.actorRole in ['super_admin', 'owner', 'staff']
+        && isValidId(data.actorUid)
         && data.createdAt is timestamp;
     }
 
@@ -416,6 +585,23 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
       allow delete: if isSuperAdmin() && isValidId(areaId);
+    }
+
+    match /defaultPops/{popId} {
+      allow get: if isVerifiedUser() && isValidId(popId);
+      allow list: if isVerifiedUser();
+      allow create: if isSuperAdmin()
+        && isValidId(popId)
+        && isValidPop(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSuperAdmin()
+        && isValidId(popId)
+        && isValidPop(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+      allow delete: if isSuperAdmin() && isValidId(popId);
     }
 
     match /defaultPackages/{packageId} {
@@ -752,6 +938,39 @@ service cloud.firestore {
           && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)));
       }
 
+      match /pops/{popId} {
+        allow get: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(popId)
+          && (isSuperAdmin() || isApprovedMember(workspaceId));
+        allow list: if isVerifiedUser()
+          && (isSuperAdmin() || isApprovedMember(workspaceId));
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(popId)
+          && isValidPop(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            isSuperAdmin()
+            || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId))
+            || hasWorkspacePerm(workspaceId, 'add_customer')
+            || hasWorkspacePerm(workspaceId, 'edit_customer')
+          );
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(popId)
+          && isValidPop(incoming())
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+        allow delete: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(popId)
+          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)));
+      }
+
       match /customers/{customerId} {
         allow get: if isVerifiedUser()
           && isValidId(workspaceId)
@@ -782,6 +1001,7 @@ service cloud.firestore {
                 'fullName',
                 'mobile',
                 'area',
+                'pop',
                 'address',
                 'packageName',
                 'monthlyBill',
@@ -789,6 +1009,7 @@ service cloud.firestore {
                 'balance',
                 'status',
                 'notes',
+                'lastBilledMonth',
                 'updatedAt'
               ])
             )
@@ -822,6 +1043,121 @@ service cloud.firestore {
           && isValidId(workspaceId)
           && isValidId(paymentId)
           && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)));
+      }
+
+      match /billingRuns/{runId} {
+        allow get: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(runId)
+          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)));
+        allow list: if isVerifiedUser()
+          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)));
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(runId)
+          && isValidBillingRun(incoming())
+          && incoming().runByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)));
+        allow delete: if isSuperAdmin()
+          && isValidId(workspaceId)
+          && isValidId(runId);
+      }
+
+      match /expenses/{expenseId} {
+        allow get: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(expenseId)
+          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)));
+        allow list: if isVerifiedUser()
+          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)));
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(expenseId)
+          && isValidExpense(incoming())
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)));
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(expenseId)
+          && isValidExpense(incoming())
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)))
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'category',
+            'amount',
+            'expenseDate',
+            'monthKey',
+            'note',
+            'updatedAt'
+          ]);
+        allow delete: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(expenseId)
+          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)));
+      }
+
+      match /inventory/{itemId} {
+        allow get: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(itemId)
+          && (isSuperAdmin() || isApprovedMember(workspaceId));
+        allow list: if isVerifiedUser()
+          && (isSuperAdmin() || isApprovedMember(workspaceId));
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(itemId)
+          && isValidInventoryItem(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)));
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(itemId)
+          && isValidInventoryItem(incoming())
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)))
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'category',
+            'quantity',
+            'unit',
+            'unitCost',
+            'assignedTo',
+            'pop',
+            'status',
+            'notes',
+            'updatedAt'
+          ]);
+        allow delete: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(itemId)
+          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)));
+      }
+
+      match /activityLogs/{logId} {
+        allow get: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(logId)
+          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)));
+        allow list: if isVerifiedUser()
+          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)));
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(logId)
+          && isValidActivityLog(incoming())
+          && incoming().actorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && (isSuperAdmin() || isApprovedMember(workspaceId));
+        allow delete: if isSuperAdmin()
+          && isValidId(workspaceId)
+          && isValidId(logId);
       }
     }
   }
