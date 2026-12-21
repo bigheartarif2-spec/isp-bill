@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { FileDown, Layers, Printer, X } from 'lucide-react';
 import { fetchCustomersForModal, fetchPaymentsForModal } from '../lib/firestoreService';
 import {
+  applyDynamicPrintPageStyle,
+  clearDynamicPrintPageStyle,
   exportMemoNodesToPdf,
   getLayoutPreviewWidthClass,
   type MemoPdfLayout,
@@ -77,6 +79,13 @@ export function BulkCustomerMemoModal({
     };
   }, [workspaceId]);
 
+  useEffect(() => {
+    applyDynamicPrintPageStyle(layout);
+    return () => {
+      clearDynamicPrintPageStyle();
+    };
+  }, [layout]);
+
   const targetCustomers = useMemo(() => {
     let list: Customer[];
     if (scopeMode === 'filtered') {
@@ -130,6 +139,7 @@ export function BulkCustomerMemoModal({
 
   async function handlePrint() {
     setNotice('');
+    applyDynamicPrintPageStyle(layout);
     try {
       if (document.fonts?.ready) {
         await document.fonts.ready;
@@ -401,9 +411,9 @@ export function BulkCustomerMemoModal({
                     }}
                     className={`bg-white memo-print-sheet ${
                       isQuad
-                        ? 'p-2.5 grid grid-cols-2 gap-3 items-start border border-slate-200 shadow-sm bulk-memo-a4-sheet bulk-memo-a4-quad'
+                        ? 'p-2.5 sm:aspect-[198/284] grid grid-cols-2 grid-rows-2 gap-3 items-stretch border border-slate-200 shadow-sm bulk-memo-a4-sheet bulk-memo-a4-quad'
                         : layout === 'a4_two'
-                        ? 'p-3 space-y-4 border border-slate-200 shadow-sm bulk-memo-a4-sheet'
+                        ? 'p-3 sm:aspect-[198/284] grid grid-rows-2 gap-0 border border-slate-200 shadow-sm bulk-memo-a4-sheet bulk-memo-a4-two'
                         : layout === 'a4_one'
                         ? 'p-2 border border-slate-200 shadow-sm bulk-memo-a4-single'
                         : ''
@@ -412,27 +422,32 @@ export function BulkCustomerMemoModal({
                     {chunk.map((cust, itemIdx) => (
                       <div
                         key={cust.id}
-                        className={`break-inside-avoid ${
-                          isQuad ? 'border border-dashed border-slate-400 p-1 bg-white' : ''
+                        className={`break-inside-avoid min-h-0 ${
+                          isQuad
+                            ? 'border border-dashed border-slate-400 p-1.5 bg-white h-full'
+                            : layout === 'a4_two'
+                            ? `flex flex-col h-full ${itemIdx === 0 ? 'pb-3' : 'pt-3 relative border-t-2 border-dashed border-slate-400'}`
+                            : ''
                         }`}
                       >
                         {itemIdx > 0 && layout === 'a4_two' && (
-                          <div className="my-3 border-t-2 border-dashed border-slate-400 text-center relative">
-                            <span className="bg-white px-2 text-[10px] text-slate-400 relative -top-2">
-                              ✂ এখান থেকে কাটুন
-                            </span>
-                          </div>
+                          <span className="bg-white px-2 text-[10px] text-slate-400 absolute -top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap">
+                            ✂ এখান থেকে কাটুন
+                          </span>
                         )}
-                        <CustomerMemoCard
-                          customer={cust}
-                          today={today}
-                          company={company}
-                          memoMode={memoMode}
-                          paperSize={paperSize}
-                          payment={latestPaymentsByCustomer[cust.id] ?? null}
-                          compact={layout === 'a4_two'}
-                          quad={isQuad}
-                        />
+                        <div className={isQuad || layout === 'a4_two' ? 'flex-1 min-h-0 h-full' : ''}>
+                          <CustomerMemoCard
+                            customer={cust}
+                            today={today}
+                            company={company}
+                            memoMode={memoMode}
+                            paperSize={paperSize}
+                            payment={latestPaymentsByCustomer[cust.id] ?? null}
+                            compact={layout === 'a4_two'}
+                            quad={isQuad}
+                            fillHeight={isQuad || layout === 'a4_two'}
+                          />
+                        </div>
                       </div>
                     ))}
                   </div>

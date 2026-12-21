@@ -2,7 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { FileDown, Printer, Receipt, X } from 'lucide-react';
 import { formatMethodBn, formatTaka } from '../lib/api';
 import { fetchPaymentsForModal } from '../lib/firestoreService';
-import { exportMemoNodesToPdf, getLayoutPreviewWidthClass } from '../lib/memoPdf';
+import {
+  applyDynamicPrintPageStyle,
+  clearDynamicPrintPageStyle,
+  exportMemoNodesToPdf,
+  getLayoutPreviewWidthClass,
+} from '../lib/memoPdf';
 import type { Customer, Payment } from '../types/isp';
 import { CustomerMemoCard, type MemoMode, type MemoPaperSize } from './CustomerMemoCard';
 
@@ -65,11 +70,19 @@ export function CustomerMemoModal({
     };
   }, [workspaceId, customer.id, customer.balance, initialPaymentId]);
 
+  useEffect(() => {
+    applyDynamicPrintPageStyle(paperSize === 'pos80' ? 'pos80' : 'a4_one');
+    return () => {
+      clearDynamicPrintPageStyle();
+    };
+  }, [paperSize]);
+
   const activePayment = payments.find((p) => p.id === selectedPaymentId) || payments[0] || null;
   const isReceiptMode = memoMode === 'receipt' && activePayment !== null;
 
   async function handlePrint() {
     setNotice('');
+    applyDynamicPrintPageStyle(paperSize === 'pos80' ? 'pos80' : 'a4_one');
     try {
       if (document.fonts?.ready) {
         await document.fonts.ready;

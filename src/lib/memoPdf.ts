@@ -3,15 +3,70 @@ import { jsPDF } from 'jspdf';
 
 export type MemoPdfLayout = 'a4_four' | 'a4_two' | 'a4_one' | 'pos80';
 
-const LAYOUT_CONFIG: Record<
-  MemoPdfLayout,
-  { captureWidthPx: number; marginMm: number }
-> = {
-  a4_four: { captureWidthPx: 794, marginMm: 6 },
-  a4_two: { captureWidthPx: 734, marginMm: 8 },
-  a4_one: { captureWidthPx: 700, marginMm: 12 },
-  pos80: { captureWidthPx: 302, marginMm: 2 },
+interface LayoutSpec {
+  pageSizeCss: string;
+  marginMm: number;
+  captureWidthPx: number;
+  /** Fixed sheet height (in px at 96dpi) for exact multi-up A4 sheets so preview, print & PDF share identical proportions. */
+  captureHeightPx?: number;
+}
+
+/**
+ * Physical page specs (96 CSS px = 25.4 mm):
+ * - A4 portrait = 210mm x 297mm (794px x 1123px)
+ * - a4_four / a4_two: 6mm margin -> 198mm x 285mm printable -> use 198mm x 284mm (1mm buffer prevents blank overflow page)
+ * - a4_one: 10mm margin -> 190mm x 277mm printable
+ * - pos80: 80mm roll, 2mm margin -> 76mm printable width
+ */
+export const MEMO_LAYOUT_SPECS: Record<MemoPdfLayout, LayoutSpec> = {
+  a4_four: {
+    pageSizeCss: '210mm 297mm',
+    marginMm: 6,
+    captureWidthPx: 748,
+    captureHeightPx: 1073,
+  },
+  a4_two: {
+    pageSizeCss: '210mm 297mm',
+    marginMm: 6,
+    captureWidthPx: 748,
+    captureHeightPx: 1073,
+  },
+  a4_one: {
+    pageSizeCss: '210mm 297mm',
+    marginMm: 10,
+    captureWidthPx: 718,
+  },
+  pos80: {
+    pageSizeCss: '80mm auto',
+    marginMm: 2,
+    captureWidthPx: 287,
+  },
 };
+
+const DYNAMIC_PAGE_STYLE_ID = 'netbill-dynamic-page-style';
+
+/**
+ * Injects an unnamed global @page rule matching the active memo layout.
+ * Browsers reliably honor the unnamed @page rule (both button click and Ctrl+P),
+ * avoiding named-page blank-sheet bugs and Letter/A4 margin mismatches.
+ */
+export function applyDynamicPrintPageStyle(layout: MemoPdfLayout): void {
+  const spec = MEMO_LAYOUT_SPECS[layout];
+  let styleEl = document.getElementById(DYNAMIC_PAGE_STYLE_ID) as HTMLStyleElement | null;
+  if (!styleEl) {
+    styleEl = document.createElement('style');
+    styleEl.id = DYNAMIC_PAGE_STYLE_ID;
+    document.head.appendChild(styleEl);
+  }
+  styleEl.textContent = `@page { size: ${spec.pageSizeCss}; margin: ${spec.marginMm}mm; }`;
+}
+
+export function clearDynamicPrintPageStyle(): void {
+  const styleEl = document.getElementById(DYNAMIC_PAGE_STYLE_ID);
+  if (styleEl) {
+    styleEl.remove();
+  }
+}
 
 let cachedFontEmbedCSS: string | null = null;
 
@@ -40,19 +95,17 @@ async function resolveFontEmbedCSS(sampleNode: HTMLElement): Promise<string | un
     cachedFontEmbedCSS = css || '';
     return css || undefined;
   } catch {
-    // Do not poison cache permanently on transient network issues
     return undefined;
   }
 }
 
 /**
- * Renders an exact-width off-screen clone of the memo sheet so PDF output
- * always matches the desktop preview regardless of viewport width, scroll
- * position, or active UI theme (including Midnight Dark).
+ * Renders an exact-size off-screen clone of the memo sheet so PDF output
+ * always matches the desktop preview and physical print page dimensions.
  */
-async function captureNodeAtCanonicalWidth(
+async function captureNodeAtCanonicalSize(
   sourceNode: HTMLElement,
-  targetWidthPx: number,
+  spec: LayoutSpec,
   pixelRatio: number,
   fontEmbedCSS: string | undefined
 ): Promise<HTMLCanvasElement> {
@@ -61,7 +114,10 @@ async function captureNodeAtCanonicalWidth(
   host.style.position = 'fixed';
   host.style.left = '-10000px';
   host.style.top = '0';
-  host.style.width = `${targetWidthPx}px`;
+  host.style.width = `${spec.captureWidthPx}px`;
+  if (spec.captureHeightPx) {
+    host.style.height = `${spec.captureHeightPx}px`;
+  }
   host.style.margin = '0';
   host.style.padding = '0';
   host.style.background = '#ffffff';
@@ -71,14 +127,20 @@ async function captureNodeAtCanonicalWidth(
   host.style.overflow = 'visible';
 
   const clone = sourceNode.cloneNode(true) as HTMLElement;
-  clone.style.width = `${targetWidthPx}px`;
-  clone.style.maxWidth = `${targetWidthPx}px`;
+  clone.style.width = `${spec.captureWidthPx}px`;
+  clone.style.maxWidth = `${spec.captureWidthPx}px`;
+  if (spec.captureHeightPx) {
+    clone.style.height = `${spec.captureHeightPx}px`;
+    clone.style.minHeight = `${spec.captureHeightPx}px`;
+  }
   clone.style.margin = '0';
+  clone.style.padding = '0';
   clone.style.boxSizing = 'border-box';
   clone.style.backgroundColor = '#ffffff';
   clone.style.color = '#0f172a';
   clone.style.boxShadow = 'none';
   clone.style.border = 'none';
+  clone.style.aspectRatio = 'auto';
 
   host.appendChild(clone);
   document.body.appendChild(host);
@@ -86,8 +148,11 @@ async function captureNodeAtCanonicalWidth(
   try {
     await nextFrame();
     const rect = clone.getBoundingClientRect();
-    const width = Math.max(1, Math.ceil(rect.width || targetWidthPx));
-    const height = Math.max(1, Math.ceil(rect.height || clone.scrollHeight));
+    const width = Math.max(1, Math.ceil(rect.width || spec.captureWidthPx));
+    const height = Math.max(
+      1,
+      Math.ceil(spec.captureHeightPx ? Math.max(spec.captureHeightPx, clone.scrollHeight) : rect.height || clone.scrollHeight)
+    );
 
     const baseOpts = {
       backgroundColor: '#ffffff',
@@ -97,6 +162,7 @@ async function captureNodeAtCanonicalWidth(
       skipAutoScale: true,
       style: {
         margin: '0',
+        padding: '0',
         boxSizing: 'border-box',
         backgroundColor: '#ffffff',
       },
@@ -108,7 +174,6 @@ async function captureNodeAtCanonicalWidth(
         ...(fontEmbedCSS ? { fontEmbedCSS } : {}),
       });
     } catch {
-      // Fallback without embedding font CSS (still uses loaded browser fonts where allowed)
       return await toCanvas(clone, {
         ...baseOpts,
         skipFonts: true,
@@ -128,7 +193,7 @@ export async function exportMemoNodesToPdf(options: {
   const { nodes, layout, fileName, onProgress } = options;
   if (nodes.length === 0) return;
 
-  const { captureWidthPx, marginMm } = LAYOUT_CONFIG[layout];
+  const spec = MEMO_LAYOUT_SPECS[layout];
   const isLargeBatch = nodes.length > 25;
   const pixelRatio = isLargeBatch ? 1.5 : 2;
   const imageFormat = isLargeBatch ? 'JPEG' : 'PNG';
@@ -142,19 +207,14 @@ export async function exportMemoNodesToPdf(options: {
 
   for (let i = 0; i < nodes.length; i += 1) {
     const node = nodes[i];
-    const canvas = await captureNodeAtCanonicalWidth(
-      node,
-      captureWidthPx,
-      pixelRatio,
-      fontEmbedCSS
-    );
+    const canvas = await captureNodeAtCanonicalSize(node, spec, pixelRatio, fontEmbedCSS);
     const imgData = canvas.toDataURL(imageMime, imageQuality);
 
     if (layout === 'pos80') {
       const pageWidthMm = 80;
-      const contentWidthMm = pageWidthMm - marginMm * 2;
+      const contentWidthMm = pageWidthMm - spec.marginMm * 2;
       const contentHeightMm = (canvas.height / canvas.width) * contentWidthMm;
-      const pageHeightMm = Math.max(90, contentHeightMm + marginMm * 2);
+      const pageHeightMm = Math.max(90, contentHeightMm + spec.marginMm * 2);
       const orientation = pageHeightMm >= pageWidthMm ? 'portrait' : 'landscape';
 
       if (!pdf) {
@@ -167,7 +227,14 @@ export async function exportMemoNodesToPdf(options: {
         pdf.addPage([pageWidthMm, pageHeightMm], orientation);
       }
 
-      pdf.addImage(imgData, imageFormat, marginMm, marginMm, contentWidthMm, contentHeightMm);
+      pdf.addImage(
+        imgData,
+        imageFormat,
+        spec.marginMm,
+        spec.marginMm,
+        contentWidthMm,
+        contentHeightMm
+      );
     } else {
       if (!pdf) {
         pdf = new jsPDF({
@@ -181,8 +248,8 @@ export async function exportMemoNodesToPdf(options: {
 
       const pageWidthMm = pdf.internal.pageSize.getWidth();
       const pageHeightMm = pdf.internal.pageSize.getHeight();
-      const printableWidthMm = pageWidthMm - marginMm * 2;
-      const printableHeightMm = pageHeightMm - marginMm * 2;
+      const printableWidthMm = pageWidthMm - spec.marginMm * 2;
+      const printableHeightMm = pageHeightMm - spec.marginMm * 2;
       const naturalHeightMm = (canvas.height / canvas.width) * printableWidthMm;
 
       let drawWidthMm = printableWidthMm;
@@ -193,8 +260,8 @@ export async function exportMemoNodesToPdf(options: {
         drawHeightMm = printableHeightMm;
       }
 
-      const offsetX = marginMm + (printableWidthMm - drawWidthMm) / 2;
-      pdf.addImage(imgData, imageFormat, offsetX, marginMm, drawWidthMm, drawHeightMm);
+      const offsetX = spec.marginMm + (printableWidthMm - drawWidthMm) / 2;
+      pdf.addImage(imgData, imageFormat, offsetX, spec.marginMm, drawWidthMm, drawHeightMm);
     }
 
     onProgress?.(i + 1, nodes.length);
@@ -209,12 +276,12 @@ export async function exportMemoNodesToPdf(options: {
 export function getLayoutPreviewWidthClass(layout: MemoPdfLayout): string {
   switch (layout) {
     case 'pos80':
-      return 'max-w-[302px]';
+      return 'max-w-[287px]';
     case 'a4_four':
-      return 'max-w-[794px]';
+      return 'max-w-[748px]';
     case 'a4_two':
-      return 'max-w-[734px]';
+      return 'max-w-[748px]';
     case 'a4_one':
-      return 'max-w-[700px]';
+      return 'max-w-[718px]';
   }
 }

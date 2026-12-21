@@ -279,7 +279,8 @@
 }
 
 @page {
-  margin: 4mm;
+  size: 210mm 297mm;
+  margin: 10mm;
 }
 
 .print-only-heading-row {
@@ -287,34 +288,15 @@
 }
 
 @page report_a4 {
-  size: A4 portrait;
+  size: 210mm 297mm;
   margin: 10mm;
-}
-
-@page memo_a4_four {
-  size: A4 portrait;
-  margin: 6mm;
-}
-
-@page memo_a4_two {
-  size: A4 portrait;
-  margin: 8mm;
-}
-
-@page memo_a4_one {
-  size: A4 portrait;
-  margin: 12mm;
-}
-
-@page receipt_80mm {
-  size: 80mm auto;
-  margin: 2mm;
 }
 
 @media print {
 
   html,
-  body {
+  body,
+  #root {
     background-color: #ffffff !important;
     color: #000000 !important;
     width: 100% !important;
@@ -446,26 +428,10 @@
   .memo-print-paper-wrap {
     width: 100% !important;
     max-width: 100% !important;
-    margin: 0 !important;
+    margin: 0 auto !important;
     padding: 0 !important;
     break-inside: avoid !important;
     page-break-inside: avoid !important;
-  }
-
-  .memo-print-a4 {
-    page: report_a4;
-  }
-
-  .memo-print-a4-four {
-    page: memo_a4_four;
-  }
-
-  .memo-print-a4-two {
-    page: memo_a4_two;
-  }
-
-  .memo-print-a4-one {
-    page: memo_a4_one;
   }
 
   .memo-print-a4 .memo-print-paper {
@@ -475,15 +441,17 @@
     margin: 0 !important;
   }
 
-  .memo-print-pos80 {
-    page: receipt_80mm;
+  .memo-print-pos80 .memo-print-paper-wrap {
+    width: 76mm !important;
+    max-width: 76mm !important;
+    margin: 0 auto !important;
   }
 
   .memo-print-pos80 .memo-print-paper {
-    width: 100% !important;
-    max-width: 100% !important;
+    width: 76mm !important;
+    max-width: 76mm !important;
     box-shadow: none !important;
-    margin: 0 !important;
+    margin: 0 auto !important;
   }
 
   .bulk-memo-page-break {
@@ -501,17 +469,36 @@
     border: none !important;
     box-shadow: none !important;
     padding: 0 !important;
-    margin: 0 !important;
+    margin: 0 auto !important;
     background: #ffffff !important;
     break-inside: avoid !important;
     page-break-inside: avoid !important;
+    aspect-ratio: auto !important;
   }
 
   .bulk-memo-a4-quad {
+    width: 198mm !important;
+    max-width: 198mm !important;
+    height: 284mm !important;
     display: grid !important;
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    grid-template-rows: repeat(2, minmax(0, 1fr)) !important;
     gap: 3mm !important;
-    align-items: start !important;
+    align-items: stretch !important;
+  }
+
+  .bulk-memo-a4-two {
+    width: 198mm !important;
+    max-width: 198mm !important;
+    height: 284mm !important;
+    display: grid !important;
+    grid-template-rows: repeat(2, minmax(0, 1fr)) !important;
+    gap: 0 !important;
+  }
+
+  .bulk-memo-a4-single {
+    width: 190mm !important;
+    max-width: 190mm !important;
   }
 
   .bulk-memo-pos-break {

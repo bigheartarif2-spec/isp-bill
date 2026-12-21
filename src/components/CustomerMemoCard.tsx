@@ -17,6 +17,7 @@ interface CustomerMemoCardProps {
   payment?: Payment | null;
   compact?: boolean;
   quad?: boolean;
+  fillHeight?: boolean;
 }
 
 export function CustomerMemoCard({
@@ -28,6 +29,7 @@ export function CustomerMemoCard({
   payment = null,
   compact = false,
   quad = false,
+  fillHeight = false,
 }: CustomerMemoCardProps) {
   const isReceiptMode = memoMode === 'receipt' && payment !== null;
   const dueAmount = customer.balance < 0 ? Math.abs(customer.balance) : 0;
@@ -55,8 +57,10 @@ export function CustomerMemoCard({
   return (
     <div
       className={`memo-print-paper m-0 w-full bg-white border border-slate-300 text-slate-900 ${
+        fillHeight ? 'h-full flex flex-col' : ''
+      } ${
         quad
-          ? 'p-2.5 text-[9.5px] leading-tight'
+          ? 'p-3 text-[10px] leading-snug'
           : isPos
           ? 'p-3 text-[11px] leading-snug'
           : compact
@@ -288,12 +292,8 @@ export function CustomerMemoCard({
 
       {/* Signature & Footer */}
       <div
-        className={`${
-          quad
-            ? 'mt-4 pt-1 text-[8.5px]'
-            : compact
-            ? 'mt-4 pt-2 text-[11px]'
-            : 'mt-8 pt-3 text-[11px]'
+        className={`${fillHeight ? 'mt-auto pt-4' : quad ? 'mt-4 pt-1' : compact ? 'mt-4 pt-2' : 'mt-8 pt-3'} ${
+          quad ? 'text-[9px]' : 'text-[11px]'
         } flex items-end justify-between gap-2 text-slate-600`}
       >
         <div
