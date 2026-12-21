@@ -19,6 +19,7 @@ import {
   Menu,
   MessageCircle,
   Plus,
+  Printer,
   Receipt,
   Save,
   Search,
@@ -32,7 +33,11 @@ import {
 import { ActivityLogView } from './components/ActivityLogView';
 import { AuthScreen } from './components/AuthScreen';
 import { BackupView } from './components/BackupView';
-import { BulkCustomerMemoModal } from './components/BulkCustomerMemoModal';
+import {
+  BulkCustomerMemoModal,
+  type BulkMemoLayout,
+  type BulkMemoScope,
+} from './components/BulkCustomerMemoModal';
 import { CollectBillModal } from './components/CollectBillModal';
 import { CollectionReportView } from './components/CollectionReportView';
 import { CustomerMemoModal } from './components/CustomerMemoModal';
@@ -155,7 +160,11 @@ export default function App() {
   const [memoTarget, setMemoTarget] = useState<{ customer: Customer; initialPaymentId?: string } | null>(
     null
   );
-  const [bulkMemoOpen, setBulkMemoOpen] = useState(false);
+  const [bulkMemoConfig, setBulkMemoConfig] = useState<{
+    layout: BulkMemoLayout;
+    scope?: BulkMemoScope;
+    autoPrint?: boolean;
+  } | null>(null);
   const [quickEditMode, setQuickEditMode] = useState(false);
   const [quickDrafts, setQuickDrafts] = useState<
     Record<
@@ -516,12 +525,19 @@ export default function App() {
   );
 
   const isSuperAdmin = user?.role === 'super_admin';
+  const canPrintMemos = hasPerm('collect_bill') || hasPerm('view_reports');
+  const canSelectCustomers = isSuperAdmin || canPrintMemos;
+
+  const selectedCustomersList = useMemo(
+    () => allCustomers.filter((c) => selectedCustomerIds.has(c.id)),
+    [allCustomers, selectedCustomerIds]
+  );
 
   const allVisibleSelected =
-    isSuperAdmin && customers.length > 0 && customers.every((c) => selectedCustomerIds.has(c.id));
+    canSelectCustomers && customers.length > 0 && customers.every((c) => selectedCustomerIds.has(c.id));
 
   function toggleSelectAllVisible() {
-    if (!isSuperAdmin || customers.length === 0) return;
+    if (!canSelectCustomers || customers.length === 0) return;
     setSelectedCustomerIds((prev) => {
       const next = new Set(prev);
       if (allVisibleSelected) {
@@ -538,7 +554,7 @@ export default function App() {
   }
 
   function toggleSelectCustomer(id: string) {
-    if (!isSuperAdmin) return;
+    if (!canSelectCustomers) return;
     setSelectedCustomerIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) {
@@ -551,7 +567,7 @@ export default function App() {
   }
 
   function handleSelectAllWorkspaceCustomers() {
-    if (!isSuperAdmin || allCustomers.length === 0) return;
+    if (!canSelectCustomers || allCustomers.length === 0) return;
     setSelectedCustomerIds(new Set(allCustomers.map((c) => c.id)));
   }
 
@@ -849,7 +865,7 @@ export default function App() {
     <>
       <div
         className={`min-h-screen app-shell text-slate-900 flex print-layout-root ${
-          memoTarget || bulkMemoOpen ? 'no-print' : ''
+          memoTarget || bulkMemoConfig ? 'no-print' : ''
         }`}
       >
         {/* Mobile Sidebar Backdrop */}
@@ -1483,7 +1499,7 @@ export default function App() {
                       </button>
                     )}
 
-                    {isSuperAdmin && allCustomers.length > 0 && (
+                    {canSelectCustomers && allCustomers.length > 0 && (
                       <button
                         type="button"
                         onClick={() => {
@@ -1495,7 +1511,7 @@ export default function App() {
                         }}
                         className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border cursor-pointer whitespace-nowrap ${
                           selectedCustomerIds.size === allCustomers.length
-                            ? 'text-red-800 bg-red-50 border-red-200 hover:bg-red-100'
+                            ? 'text-blue-800 bg-blue-50 border-blue-200 hover:bg-blue-100'
                             : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
                         }`}
                       >
@@ -1583,27 +1599,64 @@ export default function App() {
                       </div>
                     )}
 
-                    {(hasPerm('collect_bill') || hasPerm('view_reports')) && (
-                      <button
-                        type="button"
-                        disabled={customers.length === 0}
-                        onClick={() => setBulkMemoOpen(true)}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
-                      >
-                        <Layers className="w-4 h-4" />
-                        <span>সবার মেমো প্রিন্ট / PDF</span>
-                      </button>
+                    {canPrintMemos && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={customers.length === 0 && selectedCustomerIds.size === 0}
+                          onClick={() =>
+                            setBulkMemoConfig({
+                              layout: 'pos80',
+                              scope:
+                                selectedCustomerIds.size > 0
+                                  ? 'selected'
+                                  : hasActiveCustomerFilters
+                                  ? 'filtered'
+                                  : 'all',
+                              autoPrint: true,
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
+                          title="সিলেক্ট বা সার্চ করা তালিকা সরাসরি POS প্রিন্টারে প্রিন্ট করুন"
+                        >
+                          <Printer className="w-4 h-4" />
+                          <span>
+                            {selectedCustomerIds.size > 0
+                              ? `POS প্রিন্ট (${selectedCustomerIds.size})`
+                              : 'POS প্রিন্ট'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={customers.length === 0 && selectedCustomerIds.size === 0}
+                          onClick={() =>
+                            setBulkMemoConfig({
+                              layout: 'a4_two',
+                              scope:
+                                selectedCustomerIds.size > 0
+                                  ? 'selected'
+                                  : hasActiveCustomerFilters
+                                  ? 'filtered'
+                                  : 'all',
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
+                        >
+                          <Layers className="w-4 h-4" />
+                          <span>সবার মেমো প্রিন্ট / PDF</span>
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
 
-                {isSuperAdmin && selectedCustomerIds.size > 0 && (
-                  <div className="bg-red-50 border border-red-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-red-900">
+                {canSelectCustomers && selectedCustomerIds.size > 0 && (
+                  <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-blue-950">
                       <span className="font-bold">
                         {selectedCustomerIds.size} জন গ্রাহক নির্বাচিত হয়েছে
                       </span>
-                      <span className="text-red-700">
+                      <span className="text-blue-700">
                         (মোট {allCustomers.length} জনের মধ্যে)
                       </span>
                     </div>
@@ -1612,10 +1665,41 @@ export default function App() {
                         <button
                           type="button"
                           onClick={handleSelectAllWorkspaceCustomers}
-                          className="px-3 py-1.5 text-xs font-semibold text-red-800 bg-white border border-red-200 hover:bg-red-100 rounded-lg cursor-pointer whitespace-nowrap"
+                          className="px-3 py-1.5 text-xs font-semibold text-blue-800 bg-white border border-blue-200 hover:bg-blue-100 rounded-lg cursor-pointer whitespace-nowrap"
                         >
                           সব {allCustomers.length} জন সিলেক্ট করুন
                         </button>
+                      )}
+                      {canPrintMemos && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBulkMemoConfig({
+                                layout: 'pos80',
+                                scope: 'selected',
+                                autoPrint: true,
+                              })
+                            }
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer whitespace-nowrap"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            <span>POS প্রিন্ট ({selectedCustomerIds.size})</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBulkMemoConfig({
+                                layout: 'a4_two',
+                                scope: 'selected',
+                              })
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-white border border-blue-200 hover:bg-blue-100 rounded-lg cursor-pointer whitespace-nowrap"
+                          >
+                            <Layers className="w-3.5 h-3.5" />
+                            <span>মেমো / PDF ({selectedCustomerIds.size})</span>
+                          </button>
+                        </>
                       )}
                       <button
                         type="button"
@@ -1624,14 +1708,16 @@ export default function App() {
                       >
                         সিলেকশন বাতিল
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setBulkDeleteModalOpen(true)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer whitespace-nowrap"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>নির্বাচিতগুলো ডিলেট করুন ({selectedCustomerIds.size})</span>
-                      </button>
+                      {isSuperAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => setBulkDeleteModalOpen(true)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer whitespace-nowrap"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>নির্বাচিতগুলো ডিলেট করুন ({selectedCustomerIds.size})</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}
@@ -1641,7 +1727,7 @@ export default function App() {
                     <table className="w-full text-left border-collapse text-sm">
                       <thead>
                         <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
-                          {isSuperAdmin && (
+                          {canSelectCustomers && (
                             <th className="py-3 px-3 w-10 text-center">
                               <input
                                 type="checkbox"
@@ -1666,13 +1752,13 @@ export default function App() {
                       <tbody className="divide-y divide-slate-200">
                         {loadingData && customers.length === 0 ? (
                           <tr>
-                            <td colSpan={isSuperAdmin ? 9 : 8} className="py-10 text-center text-slate-500">
+                            <td colSpan={canSelectCustomers ? 9 : 8} className="py-10 text-center text-slate-500">
                               গ্রাহক তালিকা লোড হচ্ছে...
                             </td>
                           </tr>
                         ) : customers.length === 0 ? (
                           <tr>
-                            <td colSpan={isSuperAdmin ? 9 : 8} className="py-10 text-center text-slate-500 space-y-3">
+                            <td colSpan={canSelectCustomers ? 9 : 8} className="py-10 text-center text-slate-500 space-y-3">
                               <div>
                                 কোনো গ্রাহক পাওয়া যায়নি। নতুন গ্রাহক যুক্ত করতে উপরের "নতুন গ্রাহক" বাটনে ক্লিক করুন।
                               </div>
@@ -1716,7 +1802,7 @@ export default function App() {
                                   key={c.id}
                                   className={rowDirty ? 'bg-amber-50/50' : 'hover:bg-slate-50 transition-colors'}
                                 >
-                                  {isSuperAdmin && (
+                                  {canSelectCustomers && (
                                     <td className="py-2 px-3 text-center align-top">
                                       <input
                                         type="checkbox"
@@ -1955,12 +2041,12 @@ export default function App() {
                               <tr
                                 key={c.id}
                                 className={`transition-colors ${
-                                  isSuperAdmin && selectedCustomerIds.has(c.id)
-                                    ? 'bg-red-50/50 hover:bg-red-50'
+                                  canSelectCustomers && selectedCustomerIds.has(c.id)
+                                    ? 'bg-blue-50/50 hover:bg-blue-50'
                                     : 'hover:bg-slate-50'
                                 }`}
                               >
-                                {isSuperAdmin && (
+                                {canSelectCustomers && (
                                   <td className="py-2.5 px-3 text-center">
                                     <input
                                       type="checkbox"
@@ -2502,14 +2588,18 @@ export default function App() {
       )}
 
       {/* Bulk Customer Memo / Receipt Print & Single PDF Modal (outside no-print shell) */}
-      {bulkMemoOpen && (
+      {bulkMemoConfig && (
         <BulkCustomerMemoModal
           workspaceId={user.workspaceId}
           filteredCustomers={customers}
+          selectedCustomers={selectedCustomersList}
           isFiltered={hasActiveCustomerFilters}
+          initialScope={bulkMemoConfig.scope}
+          initialLayout={bulkMemoConfig.layout}
+          autoPrint={bulkMemoConfig.autoPrint}
           today={today}
           company={company}
-          onClose={() => setBulkMemoOpen(false)}
+          onClose={() => setBulkMemoConfig(null)}
         />
       )}
     </>

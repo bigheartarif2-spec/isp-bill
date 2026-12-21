@@ -1,7 +1,7 @@
 import { getFontEmbedCSS, toCanvas } from 'html-to-image';
 import { jsPDF } from 'jspdf';
 
-export type MemoPdfLayout = 'a4_four' | 'a4_two' | 'a4_one' | 'pos80';
+export type MemoPdfLayout = 'a4_four' | 'a4_two' | 'a4_one' | 'pos80' | 'pos58';
 
 interface LayoutSpec {
   orientation: 'portrait' | 'landscape';
@@ -18,6 +18,7 @@ interface LayoutSpec {
  * - a4_two: A4 portrait = 210mm x 297mm, 6mm margin -> 198mm x 285mm printable -> use 198mm x 284mm (1mm buffer)
  * - a4_one: A4 portrait = 210mm x 297mm, 10mm margin -> 190mm x 277mm printable (single memo modal)
  * - pos80: 80mm roll, 2mm margin -> 76mm printable width
+ * - pos58: 58mm roll, 1.5mm margin -> 55mm printable width
  */
 export const MEMO_LAYOUT_SPECS: Record<MemoPdfLayout, LayoutSpec> = {
   a4_four: {
@@ -45,6 +46,12 @@ export const MEMO_LAYOUT_SPECS: Record<MemoPdfLayout, LayoutSpec> = {
     pageSizeCss: '80mm auto',
     marginMm: 2,
     captureWidthPx: 287,
+  },
+  pos58: {
+    orientation: 'portrait',
+    pageSizeCss: '58mm auto',
+    marginMm: 1.5,
+    captureWidthPx: 208,
   },
 };
 
@@ -215,11 +222,11 @@ export async function exportMemoNodesToPdf(options: {
     const canvas = await captureNodeAtCanonicalSize(node, spec, pixelRatio, fontEmbedCSS);
     const imgData = canvas.toDataURL(imageMime, imageQuality);
 
-    if (layout === 'pos80') {
-      const pageWidthMm = 80;
+    if (layout === 'pos80' || layout === 'pos58') {
+      const pageWidthMm = layout === 'pos58' ? 58 : 80;
       const contentWidthMm = pageWidthMm - spec.marginMm * 2;
       const contentHeightMm = (canvas.height / canvas.width) * contentWidthMm;
-      const pageHeightMm = Math.max(90, contentHeightMm + spec.marginMm * 2);
+      const pageHeightMm = Math.max(layout === 'pos58' ? 70 : 90, contentHeightMm + spec.marginMm * 2);
       const orientation = pageHeightMm >= pageWidthMm ? 'portrait' : 'landscape';
 
       if (!pdf) {
@@ -280,6 +287,8 @@ export async function exportMemoNodesToPdf(options: {
 
 export function getLayoutPreviewWidthClass(layout: MemoPdfLayout): string {
   switch (layout) {
+    case 'pos58':
+      return 'max-w-[208px]';
     case 'pos80':
       return 'max-w-[287px]';
     case 'a4_four':

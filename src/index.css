@@ -454,6 +454,19 @@
     margin: 0 auto !important;
   }
 
+  .memo-print-pos58 .memo-print-paper-wrap {
+    width: 55mm !important;
+    max-width: 55mm !important;
+    margin: 0 auto !important;
+  }
+
+  .memo-print-pos58 .memo-print-paper {
+    width: 55mm !important;
+    max-width: 55mm !important;
+    box-shadow: none !important;
+    margin: 0 auto !important;
+  }
+
   .bulk-memo-page-break {
     break-after: page !important;
     page-break-after: always !important;

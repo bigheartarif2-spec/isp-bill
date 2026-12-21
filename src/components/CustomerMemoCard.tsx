@@ -2,7 +2,7 @@ import { formatBalanceLabel, formatMethodBn, formatTaka } from '../lib/api';
 import type { Customer, Payment } from '../types/isp';
 
 export type MemoMode = 'invoice' | 'receipt';
-export type MemoPaperSize = 'a5' | 'pos80';
+export type MemoPaperSize = 'a5' | 'pos80' | 'pos58';
 
 interface CustomerMemoCardProps {
   customer: Customer;
@@ -38,9 +38,12 @@ export function CustomerMemoCard({
     ? `RCPT-${String(payment.id).replace(/^pay_/, '').slice(-6).toUpperCase().padStart(5, '0')}`
     : `BILL-${customer.customer_code}-${today.replace(/-/g, '')}`;
 
-  const isPos = paperSize === 'pos80';
+  const isPos58 = paperSize === 'pos58';
+  const isPos = paperSize === 'pos80' || isPos58;
   const cellPad = quad
     ? 'py-[3px] px-1.5'
+    : isPos58
+    ? 'py-0.5 px-1'
     : isPos
     ? 'py-1 px-1.5'
     : compact
@@ -48,6 +51,8 @@ export function CustomerMemoCard({
     : 'py-2 px-2.5';
   const highlightPad = quad
     ? 'py-[4px] px-1.5'
+    : isPos58
+    ? 'py-1 px-1'
     : isPos
     ? 'py-1.5 px-1.5'
     : compact
@@ -61,6 +66,8 @@ export function CustomerMemoCard({
       } ${
         quad
           ? 'p-2 text-[9.5px] leading-tight'
+          : isPos58
+          ? 'p-2 text-[9.5px] leading-tight'
           : isPos
           ? 'p-3 text-[11px] leading-snug'
           : compact
@@ -71,36 +78,44 @@ export function CustomerMemoCard({
       {/* Company Header */}
       <div
         className={`border-b-2 border-slate-900 ${
-          quad ? 'pb-1.5 mb-1.5' : compact ? 'pb-2 mb-2.5' : 'pb-3 mb-4'
-        } ${isPos ? 'text-center space-y-1' : 'flex items-start justify-between gap-2'}`}
+          quad ? 'pb-1.5 mb-1.5' : isPos58 ? 'pb-1.5 mb-1.5' : compact ? 'pb-2 mb-2.5' : 'pb-3 mb-4'
+        } ${isPos ? 'text-center space-y-0.5' : 'flex items-start justify-between gap-2'}`}
       >
         <div className="min-w-0">
           <h2
             className={`${
-              quad ? 'text-[13px] leading-tight' : isPos ? 'text-base' : compact ? 'text-lg' : 'text-xl'
+              quad
+                ? 'text-[13px] leading-tight'
+                : isPos58
+                ? 'text-[13px] leading-tight'
+                : isPos
+                ? 'text-base'
+                : compact
+                ? 'text-lg'
+                : 'text-xl'
             } font-bold text-slate-900`}
           >
             {company.company_name}
           </h2>
-          <p className={`text-slate-600 ${quad ? 'text-[8.5px]' : 'mt-0.5'}`}>
+          <p className={`text-slate-600 ${quad || isPos58 ? 'text-[8px]' : 'mt-0.5'}`}>
             {company.company_address}
           </p>
-          <p className={`font-mono text-slate-700 ${quad ? 'text-[8.5px]' : ''}`}>
+          <p className={`font-mono text-slate-700 ${quad || isPos58 ? 'text-[8px]' : ''}`}>
             হেল্পলাইন: {company.company_phone}
           </p>
         </div>
-        <div className={isPos ? 'pt-1' : 'text-right shrink-0'}>
+        <div className={isPos ? 'pt-0.5' : 'text-right shrink-0'}>
           <div
             className={`inline-block border border-slate-900 font-bold tracking-wide ${
-              quad ? 'px-1.5 py-0.5 text-[8.5px]' : 'px-2.5 py-0.5 text-[11px]'
+              quad || isPos58 ? 'px-1.5 py-0.5 text-[8px]' : 'px-2.5 py-0.5 text-[11px]'
             }`}
           >
             {isReceiptMode ? 'মানি রিসিট' : 'মাসিক বিল মেমো'}
           </div>
-          <div className={`font-mono text-slate-600 ${quad ? 'text-[8px] mt-0.5' : 'text-[11px] mt-1'}`}>
+          <div className={`font-mono text-slate-600 ${quad || isPos58 ? 'text-[7.5px] mt-0.5' : 'text-[11px] mt-1'}`}>
             মেমো: {memoNumber}
           </div>
-          <div className={`font-mono text-slate-600 ${quad ? 'text-[8px]' : 'text-[11px]'}`}>
+          <div className={`font-mono text-slate-600 ${quad || isPos58 ? 'text-[7.5px]' : 'text-[11px]'}`}>
             তারিখ: {isReceiptMode ? payment.paid_at.slice(0, 10) : today}
           </div>
         </div>
@@ -109,8 +124,8 @@ export function CustomerMemoCard({
       {/* Customer Details */}
       <div
         className={`border border-slate-200 bg-slate-50 ${
-          quad ? 'p-1.5 mb-1.5 text-[9px]' : compact ? 'p-2.5 mb-2.5' : 'p-3 mb-4'
-        } ${isPos ? 'space-y-1' : 'grid grid-cols-2 gap-x-3 gap-y-0.5'}`}
+          quad ? 'p-1.5 mb-1.5 text-[9px]' : isPos58 ? 'p-1.5 mb-1.5 text-[9px]' : compact ? 'p-2.5 mb-2.5' : 'p-3 mb-4'
+        } ${isPos ? 'space-y-0.5' : 'grid grid-cols-2 gap-x-3 gap-y-0.5'}`}
       >
         <div className="truncate leading-normal py-px">
           <span className="text-slate-500">নাম: </span>
@@ -149,8 +164,14 @@ export function CustomerMemoCard({
       {/* Billing / Receipt Line Items */}
       <table
         className={`w-full border-collapse border border-slate-300 ${
-          quad ? 'mb-1.5 text-[9px] table-fixed break-words' : compact ? 'mb-2.5' : 'mb-4'
-        } ${isPos ? 'table-fixed break-words text-[10.5px]' : ''}`}
+          quad
+            ? 'mb-1.5 text-[9px] table-fixed break-words'
+            : isPos58
+            ? 'mb-1.5 text-[8.5px] table-fixed break-words'
+            : compact
+            ? 'mb-2.5'
+            : 'mb-4'
+        } ${isPos && !isPos58 ? 'table-fixed break-words text-[10.5px]' : ''}`}
       >
         <thead>
           <tr className="bg-slate-100 border-b border-slate-300">
@@ -292,20 +313,20 @@ export function CustomerMemoCard({
 
       {/* Signature & Footer */}
       <div
-        className={`${fillHeight ? (quad ? 'mt-auto pt-2' : 'mt-auto pt-4') : quad ? 'mt-3 pt-1' : compact ? 'mt-4 pt-2' : 'mt-8 pt-3'} ${
-          quad ? 'text-[8.5px]' : 'text-[11px]'
+        className={`${fillHeight ? (quad ? 'mt-auto pt-2' : 'mt-auto pt-4') : quad || isPos58 ? 'mt-3 pt-1' : compact ? 'mt-4 pt-2' : 'mt-8 pt-3'} ${
+          quad || isPos58 ? 'text-[8px]' : 'text-[11px]'
         } flex items-end justify-between gap-2 text-slate-600`}
       >
         <div
           className={`border-t border-slate-400 pt-0.5 text-center ${
-            quad ? 'w-20' : isPos ? 'w-24 text-[10px]' : 'w-32'
+            isPos58 ? 'w-16 text-[7.5px]' : quad ? 'w-20' : isPos ? 'w-24 text-[10px]' : 'w-32'
           }`}
         >
           গ্রাহকের স্বাক্ষর
         </div>
         <div
           className={`border-t border-slate-400 pt-0.5 text-center ${
-            quad ? 'w-24' : isPos ? 'w-28 text-[10px]' : 'w-36'
+            isPos58 ? 'w-20 text-[7.5px]' : quad ? 'w-24' : isPos ? 'w-28 text-[10px]' : 'w-36'
           }`}
         >
           আদায়কারী{isReceiptMode ? ` (${payment.collected_by})` : ' / কর্তৃপক্ষ'}

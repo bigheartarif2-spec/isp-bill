@@ -70,19 +70,21 @@ export function CustomerMemoModal({
     };
   }, [workspaceId, customer.id, customer.balance, initialPaymentId]);
 
+  const pdfLayout = paperSize === 'pos58' ? 'pos58' : paperSize === 'pos80' ? 'pos80' : 'a4_one';
+
   useEffect(() => {
-    applyDynamicPrintPageStyle(paperSize === 'pos80' ? 'pos80' : 'a4_one');
+    applyDynamicPrintPageStyle(pdfLayout);
     return () => {
       clearDynamicPrintPageStyle();
     };
-  }, [paperSize]);
+  }, [pdfLayout]);
 
   const activePayment = payments.find((p) => p.id === selectedPaymentId) || payments[0] || null;
   const isReceiptMode = memoMode === 'receipt' && activePayment !== null;
 
   async function handlePrint() {
     setNotice('');
-    applyDynamicPrintPageStyle(paperSize === 'pos80' ? 'pos80' : 'a4_one');
+    applyDynamicPrintPageStyle(pdfLayout);
     try {
       if (document.fonts?.ready) {
         await document.fonts.ready;
@@ -110,7 +112,7 @@ export function CustomerMemoModal({
     try {
       await exportMemoNodesToPdf({
         nodes: [node],
-        layout: paperSize === 'pos80' ? 'pos80' : 'a4_one',
+        layout: pdfLayout,
         fileName,
       });
       setNotice(`PDF মেমো ডাউনলোড সম্পন্ন হয়েছে (${fileName})।`);
@@ -125,11 +127,16 @@ export function CustomerMemoModal({
     }
   }
 
+  const modalPrintClass =
+    paperSize === 'pos58'
+      ? 'memo-print-pos58'
+      : paperSize === 'pos80'
+      ? 'memo-print-pos80'
+      : 'memo-print-a4 memo-print-a4-one';
+
   return (
     <div
-      className={`fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 memo-print-modal ${
-        paperSize === 'pos80' ? 'memo-print-pos80' : 'memo-print-a4 memo-print-a4-one'
-      }`}
+      className={`fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 memo-print-modal ${modalPrintClass}`}
     >
       <div className="bg-white border border-slate-200 rounded-xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden memo-print-dialog">
         {/* Modal Header (Hidden on Print) */}
@@ -216,7 +223,18 @@ export function CustomerMemoModal({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                POS রিসিট (80mm)
+                POS (80mm)
+              </button>
+              <button
+                type="button"
+                onClick={() => setPaperSize('pos58')}
+                className={`px-2.5 py-1.5 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
+                  paperSize === 'pos58'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                POS (58mm)
               </button>
             </div>
           </div>
@@ -252,9 +270,7 @@ export function CustomerMemoModal({
         {/* Printable Memo Area */}
         <div className="p-6 overflow-y-auto bg-slate-100 flex-1 print-overflow-reset memo-print-body">
           <div
-            className={`mx-auto w-full memo-print-paper-wrap ${getLayoutPreviewWidthClass(
-              paperSize === 'pos80' ? 'pos80' : 'a4_one'
-            )}`}
+            className={`mx-auto w-full memo-print-paper-wrap ${getLayoutPreviewWidthClass(pdfLayout)}`}
           >
             <div ref={memoRef} className="m-0 w-full bg-white memo-print-sheet bulk-memo-a4-single">
               <CustomerMemoCard

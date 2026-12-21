@@ -11,10 +11,17 @@ import {
 import type { Customer, Payment } from '../types/isp';
 import { CustomerMemoCard, type MemoMode, type MemoPaperSize } from './CustomerMemoCard';
 
+export type BulkMemoScope = 'selected' | 'all' | 'filtered' | 'due';
+export type BulkMemoLayout = Exclude<MemoPdfLayout, 'a4_one'>;
+
 interface BulkCustomerMemoModalProps {
   workspaceId: string;
   filteredCustomers: Customer[];
+  selectedCustomers?: Customer[];
   isFiltered: boolean;
+  initialScope?: BulkMemoScope;
+  initialLayout?: BulkMemoLayout;
+  autoPrint?: boolean;
   today: string;
   company: {
     company_name: string;
@@ -24,13 +31,17 @@ interface BulkCustomerMemoModalProps {
   onClose: () => void;
 }
 
-type ScopeMode = 'all' | 'filtered' | 'due';
-type BulkLayout = Exclude<MemoPdfLayout, 'a4_one'>;
+type ScopeMode = BulkMemoScope;
+type BulkLayout = BulkMemoLayout;
 
 export function BulkCustomerMemoModal({
   workspaceId,
   filteredCustomers,
+  selectedCustomers = [],
   isFiltered,
+  initialScope,
+  initialLayout = 'a4_two',
+  autoPrint = false,
   today,
   company,
   onClose,
@@ -39,14 +50,24 @@ export function BulkCustomerMemoModal({
   const [latestPaymentsByCustomer, setLatestPaymentsByCustomer] = useState<Record<string, Payment>>({});
   const [loading, setLoading] = useState(true);
 
-  const [scopeMode, setScopeMode] = useState<ScopeMode>(isFiltered ? 'filtered' : 'all');
+  const defaultScope: ScopeMode =
+    initialScope && (initialScope !== 'selected' || selectedCustomers.length > 0)
+      ? initialScope
+      : selectedCustomers.length > 0
+      ? 'selected'
+      : isFiltered
+      ? 'filtered'
+      : 'all';
+
+  const [scopeMode, setScopeMode] = useState<ScopeMode>(defaultScope);
   const [memoMode, setMemoMode] = useState<MemoMode>('invoice');
-  const [layout, setLayout] = useState<BulkLayout>('a4_two');
+  const [layout, setLayout] = useState<BulkLayout>(initialLayout);
   const [generatingPdf, setGeneratingPdf] = useState(false);
   const [pdfProgress, setPdfProgress] = useState<{ current: number; total: number } | null>(null);
   const [notice, setNotice] = useState('');
 
   const pageRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const hasAutoPrintedRef = useRef(false);
 
   useEffect(() => {
     let mounted = true;
@@ -88,7 +109,9 @@ export function BulkCustomerMemoModal({
 
   const targetCustomers = useMemo(() => {
     let list: Customer[];
-    if (scopeMode === 'filtered') {
+    if (scopeMode === 'selected') {
+      list = selectedCustomers;
+    } else if (scopeMode === 'filtered') {
       list = filteredCustomers;
     } else if (scopeMode === 'due') {
       list = allCustomers.filter((c) => c.balance < 0);
@@ -100,7 +123,7 @@ export function BulkCustomerMemoModal({
       return list.filter((c) => Boolean(latestPaymentsByCustomer[c.id]));
     }
     return list;
-  }, [scopeMode, memoMode, filteredCustomers, allCustomers, latestPaymentsByCustomer]);
+  }, [scopeMode, memoMode, selectedCustomers, filteredCustomers, allCustomers, latestPaymentsByCustomer]);
 
   const pages = useMemo(() => {
     if (layout === 'a4_four') {
@@ -127,15 +150,18 @@ export function BulkCustomerMemoModal({
 
   const receiptsAvailableCount = useMemo(() => {
     const base =
-      scopeMode === 'filtered'
+      scopeMode === 'selected'
+        ? selectedCustomers
+        : scopeMode === 'filtered'
         ? filteredCustomers
         : scopeMode === 'due'
         ? allCustomers.filter((c) => c.balance < 0)
         : allCustomers;
     return base.filter((c) => Boolean(latestPaymentsByCustomer[c.id])).length;
-  }, [scopeMode, filteredCustomers, allCustomers, latestPaymentsByCustomer]);
+  }, [scopeMode, selectedCustomers, filteredCustomers, allCustomers, latestPaymentsByCustomer]);
 
-  const paperSize: MemoPaperSize = layout === 'pos80' ? 'pos80' : 'a5';
+  const paperSize: MemoPaperSize =
+    layout === 'pos58' ? 'pos58' : layout === 'pos80' ? 'pos80' : 'a5';
 
   async function handlePrint() {
     setNotice('');
@@ -155,6 +181,18 @@ export function BulkCustomerMemoModal({
       );
     }
   }
+
+  useEffect(() => {
+    if (!autoPrint || loading || targetCustomers.length === 0 || hasAutoPrintedRef.current) {
+      return;
+    }
+    hasAutoPrintedRef.current = true;
+    const timer = window.setTimeout(() => {
+      void handlePrint();
+    }, 180);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoPrint, loading, targetCustomers.length]);
 
   async function handleDownloadAllPdf() {
     const activeNodes = pageRefs.current
@@ -191,7 +229,9 @@ export function BulkCustomerMemoModal({
   }
 
   const printModalLayoutClass =
-    layout === 'pos80'
+    layout === 'pos58'
+      ? 'memo-print-pos58'
+      : layout === 'pos80'
       ? 'memo-print-pos80'
       : layout === 'a4_four'
       ? 'memo-print-a4 memo-print-a4-four'
@@ -237,6 +277,19 @@ export function BulkCustomerMemoModal({
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+                {selectedCustomers.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setScopeMode('selected')}
+                    className={`px-2.5 py-1.5 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
+                      scopeMode === 'selected'
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    নির্বাচিত ({selectedCustomers.length})
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setScopeMode('all')}
@@ -351,7 +404,16 @@ export function BulkCustomerMemoModal({
                   layout === 'pos80' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                POS রিসিট (80mm)
+                POS (80mm)
+              </button>
+              <button
+                type="button"
+                onClick={() => setLayout('pos58')}
+                className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
+                  layout === 'pos58' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                POS (58mm)
               </button>
             </div>
 
@@ -388,7 +450,7 @@ export function BulkCustomerMemoModal({
             </div>
           ) : (
             pages.map((chunk, pageIndex) => {
-              const isPos = layout === 'pos80';
+              const isPos = layout === 'pos80' || layout === 'pos58';
               const isQuad = layout === 'a4_four';
               const isLastPage = pageIndex === pages.length - 1;
               return (
