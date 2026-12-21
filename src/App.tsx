@@ -801,6 +801,9 @@ export default function App() {
               <LogOut className="w-3.5 h-3.5" />
               <span>লগআউট</span>
             </button>
+            <div className="pt-2 text-center text-[10px] opacity-70 leading-tight">
+              Software by AR enterprise
+            </div>
           </div>
         </aside>
 
@@ -1897,6 +1900,10 @@ export default function App() {
               />
             )}
           </main>
+
+          <footer className="no-print border-t border-slate-200 bg-white px-4 lg:px-8 py-3 text-center text-xs text-slate-500">
+            Software by <span className="font-semibold text-slate-700">AR enterprise</span>
+          </footer>
         </div>
 
         {/* Add/Edit Customer Modal */}

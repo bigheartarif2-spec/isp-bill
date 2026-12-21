@@ -263,9 +263,14 @@ export function CustomerMemoCard({
       <div
         className={`${
           compact ? 'mt-2.5 pt-1.5' : 'mt-4 pt-2'
-        } border-t border-dashed border-slate-300 text-center text-[10px] text-slate-500`}
+        } border-t border-dashed border-slate-300 text-center text-[10px] text-slate-500 space-y-0.5`}
       >
-        সময়মতো বিল পরিশোধ করে নিরবচ্ছিন্ন ইন্টারনেট সেবা উপভোগ করুন। ধন্যবাদ — {company.company_name}
+        <div>
+          সময়মতো বিল পরিশোধ করে নিরবচ্ছিন্ন ইন্টারনেট সেবা উপভোগ করুন। ধন্যবাদ — {company.company_name}
+        </div>
+        <div className="text-[9px] text-slate-400">
+          Software by AR enterprise
+        </div>
       </div>
     </div>
   );

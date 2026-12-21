@@ -502,6 +502,10 @@ export function PrintReportView({ workspaceId, areas, today, company }: PrintRep
           <div className="border-t border-slate-400 pt-1.5 w-44 text-center">বিল কালেক্টরের স্বাক্ষর</div>
           <div className="border-t border-slate-400 pt-1.5 w-44 text-center">অফিস / ম্যানেজার স্বাক্ষর</div>
         </div>
+
+        <div className="mt-6 pt-2 border-t border-dashed border-slate-300 text-center text-[10px] text-slate-500">
+          Software by AR enterprise
+        </div>
       </div>
     </div>
   );

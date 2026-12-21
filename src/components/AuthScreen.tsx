@@ -279,6 +279,10 @@ export function AuthScreen({
                 </p>
               </div>
             )}
+
+            <div className="pt-4 mt-2 border-t border-slate-200 text-center text-[11px] text-slate-500">
+              Software by <span className="font-semibold text-slate-700">AR enterprise</span>
+            </div>
           </div>
         </div>
       </div>
