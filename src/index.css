@@ -477,9 +477,9 @@
   }
 
   .bulk-memo-a4-quad {
-    width: 198mm !important;
-    max-width: 198mm !important;
-    height: 284mm !important;
+    width: 284mm !important;
+    max-width: 284mm !important;
+    height: 197mm !important;
     display: grid !important;
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
     grid-template-rows: repeat(2, minmax(0, 1fr)) !important;

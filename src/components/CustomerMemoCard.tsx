@@ -40,14 +40,14 @@ export function CustomerMemoCard({
 
   const isPos = paperSize === 'pos80';
   const cellPad = quad
-    ? 'py-0.5 px-1.5'
+    ? 'py-[3px] px-1.5'
     : isPos
     ? 'py-1 px-1.5'
     : compact
     ? 'py-1.5 px-2'
     : 'py-2 px-2.5';
   const highlightPad = quad
-    ? 'py-1 px-1.5'
+    ? 'py-[4px] px-1.5'
     : isPos
     ? 'py-1.5 px-1.5'
     : compact
@@ -60,7 +60,7 @@ export function CustomerMemoCard({
         fillHeight ? 'h-full flex flex-col' : ''
       } ${
         quad
-          ? 'p-3 text-[10px] leading-snug'
+          ? 'p-2 text-[9.5px] leading-tight'
           : isPos
           ? 'p-3 text-[11px] leading-snug'
           : compact
@@ -292,8 +292,8 @@ export function CustomerMemoCard({
 
       {/* Signature & Footer */}
       <div
-        className={`${fillHeight ? 'mt-auto pt-4' : quad ? 'mt-4 pt-1' : compact ? 'mt-4 pt-2' : 'mt-8 pt-3'} ${
-          quad ? 'text-[9px]' : 'text-[11px]'
+        className={`${fillHeight ? (quad ? 'mt-auto pt-2' : 'mt-auto pt-4') : quad ? 'mt-3 pt-1' : compact ? 'mt-4 pt-2' : 'mt-8 pt-3'} ${
+          quad ? 'text-[8.5px]' : 'text-[11px]'
         } flex items-end justify-between gap-2 text-slate-600`}
       >
         <div

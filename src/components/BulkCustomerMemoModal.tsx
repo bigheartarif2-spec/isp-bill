@@ -25,7 +25,7 @@ interface BulkCustomerMemoModalProps {
 }
 
 type ScopeMode = 'all' | 'filtered' | 'due';
-type BulkLayout = MemoPdfLayout;
+type BulkLayout = Exclude<MemoPdfLayout, 'a4_one'>;
 
 export function BulkCustomerMemoModal({
   workspaceId,
@@ -195,15 +195,17 @@ export function BulkCustomerMemoModal({
       ? 'memo-print-pos80'
       : layout === 'a4_four'
       ? 'memo-print-a4 memo-print-a4-four'
-      : layout === 'a4_two'
-      ? 'memo-print-a4 memo-print-a4-two'
-      : 'memo-print-a4 memo-print-a4-one';
+      : 'memo-print-a4 memo-print-a4-two';
 
   return (
     <div
       className={`fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 memo-print-modal ${printModalLayoutClass}`}
     >
-      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden memo-print-dialog">
+      <div
+        className={`bg-white border border-slate-200 rounded-xl w-full max-h-[92vh] flex flex-col overflow-hidden memo-print-dialog ${
+          layout === 'a4_four' ? 'max-w-6xl' : 'max-w-4xl'
+        }`}
+      >
         {/* Header (Hidden on Print) */}
         <div className="no-print px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -344,15 +346,6 @@ export function BulkCustomerMemoModal({
               </button>
               <button
                 type="button"
-                onClick={() => setLayout('a4_one')}
-                className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
-                  layout === 'a4_one' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                A4 (প্রতি পেজে ১টি)
-              </button>
-              <button
-                type="button"
                 onClick={() => setLayout('pos80')}
                 className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
                   layout === 'pos80' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
@@ -411,11 +404,9 @@ export function BulkCustomerMemoModal({
                     }}
                     className={`bg-white memo-print-sheet ${
                       isQuad
-                        ? 'p-2.5 sm:aspect-[198/284] grid grid-cols-2 grid-rows-2 gap-3 items-stretch border border-slate-200 shadow-sm bulk-memo-a4-sheet bulk-memo-a4-quad'
+                        ? 'p-2.5 sm:aspect-[284/197] grid grid-cols-2 grid-rows-2 gap-3 items-stretch border border-slate-200 shadow-sm bulk-memo-a4-sheet bulk-memo-a4-quad'
                         : layout === 'a4_two'
                         ? 'p-3 sm:aspect-[198/284] grid grid-rows-2 gap-0 border border-slate-200 shadow-sm bulk-memo-a4-sheet bulk-memo-a4-two'
-                        : layout === 'a4_one'
-                        ? 'p-2 border border-slate-200 shadow-sm bulk-memo-a4-single'
                         : ''
                     }`}
                   >

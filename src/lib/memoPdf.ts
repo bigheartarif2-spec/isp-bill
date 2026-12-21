@@ -4,6 +4,7 @@ import { jsPDF } from 'jspdf';
 export type MemoPdfLayout = 'a4_four' | 'a4_two' | 'a4_one' | 'pos80';
 
 interface LayoutSpec {
+  orientation: 'portrait' | 'landscape';
   pageSizeCss: string;
   marginMm: number;
   captureWidthPx: number;
@@ -13,30 +14,34 @@ interface LayoutSpec {
 
 /**
  * Physical page specs (96 CSS px = 25.4 mm):
- * - A4 portrait = 210mm x 297mm (794px x 1123px)
- * - a4_four / a4_two: 6mm margin -> 198mm x 285mm printable -> use 198mm x 284mm (1mm buffer prevents blank overflow page)
- * - a4_one: 10mm margin -> 190mm x 277mm printable
+ * - a4_four: A4 landscape = 297mm x 210mm, 6mm margin -> 285mm x 198mm printable -> use 284mm x 197mm (1mm buffer prevents blank overflow page)
+ * - a4_two: A4 portrait = 210mm x 297mm, 6mm margin -> 198mm x 285mm printable -> use 198mm x 284mm (1mm buffer)
+ * - a4_one: A4 portrait = 210mm x 297mm, 10mm margin -> 190mm x 277mm printable (single memo modal)
  * - pos80: 80mm roll, 2mm margin -> 76mm printable width
  */
 export const MEMO_LAYOUT_SPECS: Record<MemoPdfLayout, LayoutSpec> = {
   a4_four: {
-    pageSizeCss: '210mm 297mm',
+    orientation: 'landscape',
+    pageSizeCss: '297mm 210mm',
     marginMm: 6,
-    captureWidthPx: 748,
-    captureHeightPx: 1073,
+    captureWidthPx: 1073,
+    captureHeightPx: 745,
   },
   a4_two: {
+    orientation: 'portrait',
     pageSizeCss: '210mm 297mm',
     marginMm: 6,
     captureWidthPx: 748,
     captureHeightPx: 1073,
   },
   a4_one: {
+    orientation: 'portrait',
     pageSizeCss: '210mm 297mm',
     marginMm: 10,
     captureWidthPx: 718,
   },
   pos80: {
+    orientation: 'portrait',
     pageSizeCss: '80mm auto',
     marginMm: 2,
     captureWidthPx: 287,
@@ -238,12 +243,12 @@ export async function exportMemoNodesToPdf(options: {
     } else {
       if (!pdf) {
         pdf = new jsPDF({
-          orientation: 'portrait',
+          orientation: spec.orientation,
           unit: 'mm',
           format: 'a4',
         });
       } else {
-        pdf.addPage('a4', 'portrait');
+        pdf.addPage('a4', spec.orientation);
       }
 
       const pageWidthMm = pdf.internal.pageSize.getWidth();
@@ -278,7 +283,7 @@ export function getLayoutPreviewWidthClass(layout: MemoPdfLayout): string {
     case 'pos80':
       return 'max-w-[287px]';
     case 'a4_four':
-      return 'max-w-[748px]';
+      return 'max-w-[1073px]';
     case 'a4_two':
       return 'max-w-[748px]';
     case 'a4_one':
