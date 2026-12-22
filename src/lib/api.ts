@@ -19,6 +19,7 @@ export function formatMethodBn(method: string): string {
   if (method === 'Cash') return 'ক্যাশ';
   if (method === 'bKash') return 'বিকাশ';
   if (method === 'Nagad') return 'নগদ';
+  if (method === 'Pay Bill') return 'পে বিল';
   return method;
 }
 

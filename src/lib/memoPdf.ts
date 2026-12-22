@@ -88,8 +88,14 @@ function nextFrame(): Promise<void> {
   });
 }
 
-function yieldTask(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0));
+function yieldTask(ms = 0): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Immediately frees the underlying CPU/GPU bitmap of an off-screen canvas. */
+function releaseCanvas(canvas: HTMLCanvasElement): void {
+  canvas.width = 0;
+  canvas.height = 0;
 }
 
 async function resolveFontEmbedCSS(sampleNode: HTMLElement): Promise<string | undefined> {
@@ -192,6 +198,7 @@ async function captureNodeAtCanonicalSize(
       });
     }
   } finally {
+    clone.innerHTML = '';
     document.body.removeChild(host);
   }
 }
@@ -206,11 +213,12 @@ export async function exportMemoNodesToPdf(options: {
   if (nodes.length === 0) return;
 
   const spec = MEMO_LAYOUT_SPECS[layout];
-  const isLargeBatch = nodes.length > 25;
-  const pixelRatio = isLargeBatch ? 1.5 : 2;
+  const isVeryLargeBatch = nodes.length > 80;
+  const isLargeBatch = nodes.length > 10;
+  const pixelRatio = isVeryLargeBatch ? 1.25 : nodes.length > 25 ? 1.5 : 2;
   const imageFormat = isLargeBatch ? 'JPEG' : 'PNG';
   const imageMime = imageFormat === 'JPEG' ? 'image/jpeg' : 'image/png';
-  const imageQuality = imageFormat === 'JPEG' ? 0.94 : undefined;
+  const imageQuality = isLargeBatch ? (isVeryLargeBatch ? 0.85 : 0.88) : undefined;
 
   const fontEmbedCSS = await resolveFontEmbedCSS(nodes[0]);
   let pdf: jsPDF | null = null;
@@ -220,12 +228,20 @@ export async function exportMemoNodesToPdf(options: {
   for (let i = 0; i < nodes.length; i += 1) {
     const node = nodes[i];
     const canvas = await captureNodeAtCanonicalSize(node, spec, pixelRatio, fontEmbedCSS);
-    const imgData = canvas.toDataURL(imageMime, imageQuality);
+    const canvasWidth = canvas.width;
+    const canvasHeight = canvas.height;
+    let imgData = '';
+
+    try {
+      imgData = canvas.toDataURL(imageMime, imageQuality);
+    } finally {
+      releaseCanvas(canvas);
+    }
 
     if (layout === 'pos80' || layout === 'pos58') {
       const pageWidthMm = layout === 'pos58' ? 58 : 80;
       const contentWidthMm = pageWidthMm - spec.marginMm * 2;
-      const contentHeightMm = (canvas.height / canvas.width) * contentWidthMm;
+      const contentHeightMm = (canvasHeight / Math.max(1, canvasWidth)) * contentWidthMm;
       const pageHeightMm = Math.max(layout === 'pos58' ? 70 : 90, contentHeightMm + spec.marginMm * 2);
       const orientation = pageHeightMm >= pageWidthMm ? 'portrait' : 'landscape';
 
@@ -245,7 +261,9 @@ export async function exportMemoNodesToPdf(options: {
         spec.marginMm,
         spec.marginMm,
         contentWidthMm,
-        contentHeightMm
+        contentHeightMm,
+        undefined,
+        'FAST'
       );
     } else {
       if (!pdf) {
@@ -262,7 +280,7 @@ export async function exportMemoNodesToPdf(options: {
       const pageHeightMm = pdf.internal.pageSize.getHeight();
       const printableWidthMm = pageWidthMm - spec.marginMm * 2;
       const printableHeightMm = pageHeightMm - spec.marginMm * 2;
-      const naturalHeightMm = (canvas.height / canvas.width) * printableWidthMm;
+      const naturalHeightMm = (canvasHeight / Math.max(1, canvasWidth)) * printableWidthMm;
 
       let drawWidthMm = printableWidthMm;
       let drawHeightMm = naturalHeightMm;
@@ -273,15 +291,26 @@ export async function exportMemoNodesToPdf(options: {
       }
 
       const offsetX = spec.marginMm + (printableWidthMm - drawWidthMm) / 2;
-      pdf.addImage(imgData, imageFormat, offsetX, spec.marginMm, drawWidthMm, drawHeightMm);
+      pdf.addImage(
+        imgData,
+        imageFormat,
+        offsetX,
+        spec.marginMm,
+        drawWidthMm,
+        drawHeightMm,
+        undefined,
+        'FAST'
+      );
     }
 
+    imgData = '';
     onProgress?.(i + 1, nodes.length);
-    await yieldTask();
+    await yieldTask((i + 1) % 10 === 0 ? 16 : 0);
   }
 
   if (pdf) {
     pdf.save(fileName);
+    pdf = null;
   }
 }
 

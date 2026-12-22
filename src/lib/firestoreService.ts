@@ -186,6 +186,11 @@ function mapCustomerDoc(id: string, data: Record<string, unknown>): Customer {
     last_mikrotik_error: '',
     notes: String(data.notes ?? ''),
     last_billed_month: String(data.lastBilledMonth ?? ''),
+    due_recharge_active: Boolean(data.dueRechargeActive ?? false),
+    due_recharge_until: String(data.dueRechargeUntil ?? ''),
+    due_recharge_note: String(data.dueRechargeNote ?? ''),
+    due_recharge_by: String(data.dueRechargeBy ?? ''),
+    due_recharge_at: String(data.dueRechargeAt ?? ''),
     created_at: timestampToIso(data.createdAt),
     updated_at: timestampToIso(data.updatedAt),
   };
@@ -207,10 +212,16 @@ function mapPackageDoc(
   };
 }
 
+function normalizePaymentMethod(raw: unknown): Payment['method'] {
+  const s = String(raw ?? 'Cash');
+  if (s === 'bKash') return 'bKash';
+  if (s === 'Nagad') return 'Nagad';
+  if (s === 'Pay Bill') return 'Pay Bill';
+  return 'Cash';
+}
+
 function mapPaymentDoc(id: string, data: Record<string, unknown>): Payment {
-  const methodRaw = String(data.method ?? 'Cash');
-  const method: Payment['method'] =
-    methodRaw === 'bKash' ? 'bKash' : methodRaw === 'Nagad' ? 'Nagad' : 'Cash';
+  const method = normalizePaymentMethod(data.method);
   return {
     id,
     customer_id: String(data.customerId ?? ''),
@@ -786,15 +797,18 @@ export async function createNewWorkspaceForCurrentUser(params: {
 }
 
 export function computeCustomerCounts(allCustomers: Customer[], today: string): CustomerCounts {
+  const tomorrow = addDaysToYmd(today, 1);
   let active = 0;
   let disabled = 0;
   let due = 0;
   let expiring_today = 0;
+  let due_recharge = 0;
   for (const c of allCustomers) {
     if (c.status === 'active') active += 1;
     else disabled += 1;
     if (c.balance < 0) due += 1;
-    if (c.expiry_date <= today) expiring_today += 1;
+    if (c.expiry_date <= tomorrow) expiring_today += 1;
+    if (c.due_recharge_active) due_recharge += 1;
   }
   return {
     all: allCustomers.length,
@@ -802,10 +816,11 @@ export function computeCustomerCounts(allCustomers: Customer[], today: string): 
     disabled,
     due,
     expiring_today,
+    due_recharge,
   };
 }
 
-function addDaysToYmd(ymd: string, days: number): string {
+export function addDaysToYmd(ymd: string, days: number): string {
   const parts = ymd.split('-').map(Number);
   if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return ymd;
   const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + days));
@@ -845,6 +860,7 @@ export function filterCustomerList(
   const expiryFilter = extra?.expiryFilter ?? 'all';
   const sortBy = extra?.sortBy ?? 'newest';
 
+  const tomorrow = addDaysToYmd(today, 1);
   const plus3 = expiryFilter === 'expiring_3d' ? addDaysToYmd(today, 3) : '';
   const plus7 = expiryFilter === 'expiring_7d' ? addDaysToYmd(today, 7) : '';
 
@@ -856,7 +872,8 @@ export function filterCustomerList(
     if (statusFilter === 'active' && c.status !== 'active') return false;
     if (statusFilter === 'disabled' && c.status !== 'disabled') return false;
     if (statusFilter === 'due' && c.balance >= 0) return false;
-    if (statusFilter === 'expiring_today' && c.expiry_date > today) return false;
+    if (statusFilter === 'expiring_today' && c.expiry_date > tomorrow) return false;
+    if (statusFilter === 'due_recharge' && !c.due_recharge_active) return false;
 
     if (balanceFilter === 'due' && c.balance >= 0) return false;
     if (balanceFilter === 'paid' && c.balance !== 0) return false;
@@ -864,6 +881,7 @@ export function filterCustomerList(
 
     if (expiryFilter === 'expired' && c.expiry_date >= today) return false;
     if (expiryFilter === 'expiring_today' && c.expiry_date !== today) return false;
+    if (expiryFilter === 'expiring_tomorrow' && c.expiry_date !== tomorrow) return false;
     if (expiryFilter === 'expiring_3d' && (c.expiry_date < today || c.expiry_date > plus3)) return false;
     if (expiryFilter === 'expiring_7d' && (c.expiry_date < today || c.expiry_date > plus7)) return false;
     if (expiryFilter === 'valid' && c.expiry_date <= today) return false;
@@ -984,8 +1002,9 @@ export async function fetchWorkspaceSnapshot(
     .reduce((sum, p) => sum + p.amount, 0);
   const totalDue = allCustomers.reduce((sum, c) => sum + (c.balance < 0 ? Math.abs(c.balance) : 0), 0);
 
+  const tomorrow = addDaysToYmd(today, 1);
   const expiringToday = allCustomers
-    .filter((c) => c.expiry_date <= today)
+    .filter((c) => c.expiry_date <= tomorrow)
     .sort((a, b) => a.expiry_date.localeCompare(b.expiry_date))
     .slice(0, 15);
 
@@ -1276,7 +1295,7 @@ export async function collectBillRecord(
     amount: number;
     discount?: number;
     isPartial?: boolean;
-    method: 'Cash' | 'bKash' | 'Nagad';
+    method: Payment['method'];
     extendMonth: boolean;
     customNewExpiry: string;
     reEnableStatus: boolean;
@@ -1313,12 +1332,16 @@ export async function collectBillRecord(
   try {
     const batch = writeBatch(db);
     // Collector-safe subset of fields on customer doc: balance, expiryDate, status, updatedAt
-    batch.update(doc(db, 'workspaces', workspaceId, 'customers', customer.id), {
+    const customerUpdatePayload: Record<string, unknown> = {
       balance: newBalance,
       expiryDate: newExpiry,
       status: nextStatus,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (customer.due_recharge_active && (!isPartial || newBalance >= 0)) {
+      customerUpdatePayload.dueRechargeActive = false;
+    }
+    batch.update(doc(db, 'workspaces', workspaceId, 'customers', customer.id), customerUpdatePayload);
     batch.set(doc(db, 'workspaces', workspaceId, 'payments', payId), {
       customerId: sanitizeDocId(customer.id, 'cust'),
       customerCode: truncateStr(customer.customer_code, 40),
@@ -1362,6 +1385,300 @@ export async function collectBillRecord(
     return `${customer.full_name}-এর ৳${amount.toLocaleString('en-US')} বিল আদায় সফল হয়েছে${discountText}${partialText}।`;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, payPath);
+  }
+}
+
+export async function grantDueRecharge(
+  workspaceId: string,
+  customer: Customer,
+  payload: {
+    newExpiry: string;
+    note: string;
+  },
+  actorUser: UserInfo
+): Promise<string> {
+  if (!auth.currentUser?.uid) {
+    throw new Error('অ্যাকাউন্ট সেশন পাওয়া যায়নি।');
+  }
+  if (actorUser.role !== 'super_admin' && actorUser.role !== 'owner') {
+    throw new Error('শুধুমাত্র ISP অ্যাডমিন DUE রিচার্জ দিতে পারবেন।');
+  }
+
+  const today = getTodayDhakaYmd();
+  const safeNewExpiry = normalizeYmd(payload.newExpiry, today);
+  const safeNote = truncateStr(payload.note, 200, '');
+  const actorName = truncateStr(actorUser.fullName || actorUser.email || 'Admin', 120, 'Admin');
+  const custRef = doc(db, 'workspaces', workspaceId, 'customers', customer.id);
+  const custPath = `workspaces/${workspaceId}/customers/${customer.id}`;
+
+  try {
+    await updateDoc(custRef, {
+      expiryDate: safeNewExpiry,
+      status: 'active',
+      dueRechargeActive: true,
+      dueRechargeUntil: safeNewExpiry,
+      dueRechargeNote: safeNote,
+      dueRechargeBy: actorName,
+      dueRechargeAt: formatDhakaNowDateTime(),
+      updatedAt: serverTimestamp(),
+    });
+
+    const summaryParts = [
+      `${customer.full_name}-কে DUE রিচার্জ দেওয়া হয়েছে (মেয়াদ: ${customer.expiry_date} → ${safeNewExpiry})`,
+    ];
+    if (safeNote) summaryParts.push(`মন্তব্য: ${safeNote}`);
+    void logWorkspaceActivity({
+      workspaceId,
+      action: 'due_recharge',
+      targetName: customer.full_name,
+      summary: summaryParts.join(' · '),
+      actorUser,
+    });
+
+    return `${customer.full_name}-কে DUE রিচার্জ দেওয়া হয়েছে (নতুন মেয়াদ: ${safeNewExpiry})। বকেয়া ব্যালেন্স অপরিবর্তিত রয়েছে।`;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, custPath);
+  }
+}
+
+export async function clearDueRecharge(
+  workspaceId: string,
+  customer: Customer,
+  actorUser: UserInfo
+): Promise<string> {
+  if (!auth.currentUser?.uid) {
+    throw new Error('অ্যাকাউন্ট সেশন পাওয়া যায়নি।');
+  }
+  if (actorUser.role !== 'super_admin' && actorUser.role !== 'owner') {
+    throw new Error('শুধুমাত্র ISP অ্যাডমিন DUE রিচার্জ চিহ্ন সরাতে পারবেন।');
+  }
+
+  const custRef = doc(db, 'workspaces', workspaceId, 'customers', customer.id);
+  const custPath = `workspaces/${workspaceId}/customers/${customer.id}`;
+
+  try {
+    await updateDoc(custRef, {
+      dueRechargeActive: false,
+      updatedAt: serverTimestamp(),
+    });
+
+    void logWorkspaceActivity({
+      workspaceId,
+      action: 'due_recharge',
+      targetName: customer.full_name,
+      summary: `${customer.full_name}-এর DUE রিচার্জ চিহ্ন সরানো হয়েছে`,
+      actorUser,
+    });
+
+    return `${customer.full_name}-এর DUE রিচার্জ চিহ্ন সরানো হয়েছে।`;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, custPath);
+  }
+}
+
+export async function updatePaymentRecord(
+  workspaceId: string,
+  payment: Payment,
+  payload: {
+    amount: number;
+    discount: number;
+    isPartial: boolean;
+    method: Payment['method'];
+    newExpiry: string;
+    paidAt: string;
+    note: string;
+    syncCustomerBalance: boolean;
+    syncCustomerExpiry: boolean;
+  },
+  actorUser: UserInfo
+): Promise<string> {
+  if (!auth.currentUser?.uid) {
+    throw new Error('অ্যাকাউন্ট সেশন পাওয়া যায়নি।');
+  }
+  if (actorUser.role !== 'super_admin' && actorUser.role !== 'owner') {
+    throw new Error('শুধুমাত্র ISP অ্যাডমিন পেমেন্ট তথ্য এডিট করতে পারবেন।');
+  }
+
+  const amount = Math.max(0, Number(payload.amount) || 0);
+  const discount = Math.max(0, Number(payload.discount) || 0);
+  const newTotalSettled = amount + discount;
+  if (newTotalSettled <= 0) {
+    throw new Error('জমা বা ছাড়ের পরিমাণ অবশ্যই ১ টাকা বা তার বেশি হতে হবে।');
+  }
+
+  const payRef = doc(db, 'workspaces', workspaceId, 'payments', payment.id);
+  const custRef = doc(db, 'workspaces', workspaceId, 'customers', payment.customer_id);
+  const payPath = `workspaces/${workspaceId}/payments/${payment.id}`;
+
+  try {
+    let customerAdjusted = false;
+    let delta = 0;
+
+    await runTransaction(db, async (tx) => {
+      const paySnap = await tx.get(payRef);
+      if (!paySnap.exists()) {
+        throw new Error('পেমেন্ট রেকর্ডটি পাওয়া যায়নি।');
+      }
+      const custSnap = payment.customer_id ? await tx.get(custRef) : null;
+      const payData = paySnap.data();
+
+      const oldAmount = Number(payData.amount ?? payment.amount) || 0;
+      const oldDiscount = Number(payData.discount ?? payment.discount ?? 0) || 0;
+      const oldTotalSettled = oldAmount + oldDiscount;
+      delta = newTotalSettled - oldTotalSettled;
+
+      const previousBalance = Number(payData.previousBalance ?? payment.previous_balance) || 0;
+      const newBalanceOnPayment = previousBalance + newTotalSettled;
+      const safeNewExpiry = normalizeYmd(
+        payload.newExpiry,
+        String(payData.newExpiry ?? payment.new_expiry)
+      );
+      const safePaidAt = truncateStr(payload.paidAt, 25, String(payData.paidAt ?? payment.paid_at));
+
+      tx.update(payRef, {
+        amount,
+        discount,
+        isPartial: Boolean(payload.isPartial),
+        method: payload.method,
+        newBalance: newBalanceOnPayment,
+        newExpiry: safeNewExpiry,
+        note: truncateStr(payload.note, 240, ''),
+        paidAt: safePaidAt,
+      });
+
+      if (custSnap && custSnap.exists()) {
+        const custUpdates: Record<string, unknown> = {};
+        if (payload.syncCustomerBalance && delta !== 0) {
+          const liveBalance = Number(custSnap.data().balance ?? 0) || 0;
+          custUpdates.balance = liveBalance + delta;
+        }
+        if (payload.syncCustomerExpiry) {
+          custUpdates.expiryDate = safeNewExpiry;
+        }
+        if (Object.keys(custUpdates).length > 0) {
+          custUpdates.updatedAt = serverTimestamp();
+          tx.update(custRef, custUpdates);
+          customerAdjusted = true;
+        }
+      }
+    });
+
+    const summaryParts: string[] = [
+      `${payment.full_name}-এর পেমেন্ট এডিট (৳${(Number(payment.amount) || 0).toLocaleString('en-US')} → ৳${amount.toLocaleString('en-US')})`,
+    ];
+    if (discount > 0) summaryParts.push(`ছাড় ৳${discount.toLocaleString('en-US')}`);
+    if (customerAdjusted && delta !== 0) {
+      summaryParts.push(`ব্যালেন্স ${delta > 0 ? '+' : '-'}৳${Math.abs(delta).toLocaleString('en-US')}`);
+    }
+
+    void logWorkspaceActivity({
+      workspaceId,
+      action: 'payment_update',
+      targetName: payment.full_name,
+      summary: summaryParts.join(', '),
+      actorUser,
+    });
+
+    return `${payment.full_name}-এর পেমেন্ট তথ্য সফলভাবে আপডেট হয়েছে।`;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, payPath);
+  }
+}
+
+export async function deletePaymentRecord(
+  workspaceId: string,
+  payment: Payment,
+  options: {
+    revertBalance: boolean;
+    revertExpiry: boolean;
+    reason?: string;
+  },
+  actorUser: UserInfo
+): Promise<string> {
+  if (!auth.currentUser?.uid) {
+    throw new Error('অ্যাকাউন্ট সেশন পাওয়া যায়নি।');
+  }
+  if (actorUser.role !== 'super_admin' && actorUser.role !== 'owner') {
+    throw new Error('শুধুমাত্র ISP অ্যাডমিন পেমেন্ট তথ্য ডিলেট করতে পারবেন।');
+  }
+
+  const payRef = doc(db, 'workspaces', workspaceId, 'payments', payment.id);
+  const custRef = doc(db, 'workspaces', workspaceId, 'customers', payment.customer_id);
+  const wsRef = doc(db, 'workspaces', workspaceId);
+  const payPath = `workspaces/${workspaceId}/payments/${payment.id}`;
+
+  try {
+    let revertedBalance = false;
+    let revertedExpiry = false;
+    let deletedAmount = Number(payment.amount) || 0;
+    let deletedDiscount = Number(payment.discount ?? 0) || 0;
+
+    await runTransaction(db, async (tx) => {
+      const paySnap = await tx.get(payRef);
+      if (!paySnap.exists()) {
+        throw new Error('পেমেন্ট রেকর্ডটি ইতিমধ্যেই মুছে ফেলা হয়েছে।');
+      }
+      const custSnap = payment.customer_id ? await tx.get(custRef) : null;
+      const wsSnap = await tx.get(wsRef);
+
+      const payData = paySnap.data();
+      deletedAmount = Number(payData.amount ?? payment.amount) || 0;
+      deletedDiscount = Number(payData.discount ?? payment.discount ?? 0) || 0;
+      const totalSettled = deletedAmount + deletedDiscount;
+
+      tx.delete(payRef);
+
+      if (custSnap && custSnap.exists()) {
+        const custUpdates: Record<string, unknown> = {};
+        if (options.revertBalance && totalSettled > 0) {
+          const liveBalance = Number(custSnap.data().balance ?? 0) || 0;
+          custUpdates.balance = liveBalance - totalSettled;
+          revertedBalance = true;
+        }
+        if (options.revertExpiry && payData.previousExpiry) {
+          const safePrevExpiry = normalizeYmd(
+            payData.previousExpiry,
+            String(custSnap.data().expiryDate ?? '')
+          );
+          custUpdates.expiryDate = safePrevExpiry;
+          revertedExpiry = true;
+        }
+        if (Object.keys(custUpdates).length > 0) {
+          custUpdates.updatedAt = serverTimestamp();
+          tx.update(custRef, custUpdates);
+        }
+      }
+
+      if (wsSnap.exists()) {
+        const currentCount = Number(wsSnap.data().paymentCount ?? 0) || 0;
+        tx.update(wsRef, {
+          paymentCount: Math.max(0, currentCount - 1),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+
+    const summaryParts: string[] = [
+      `${payment.full_name}-এর ৳${deletedAmount.toLocaleString('en-US')} পেমেন্ট মোছা হয়েছে`,
+    ];
+    if (deletedDiscount > 0) {
+      summaryParts.push(`ছাড় ৳${deletedDiscount.toLocaleString('en-US')}`);
+    }
+    if (revertedBalance) summaryParts.push('ব্যালেন্স সমন্বয়কৃত');
+    if (revertedExpiry) summaryParts.push('মেয়াদ পূর্বাবস্থায়');
+    if (options.reason) summaryParts.push(`কারণ: ${options.reason}`);
+
+    void logWorkspaceActivity({
+      workspaceId,
+      action: 'payment_delete',
+      targetName: payment.full_name,
+      summary: summaryParts.join(' · '),
+      actorUser,
+    });
+
+    return `${payment.full_name}-এর ৳${deletedAmount.toLocaleString('en-US')} পেমেন্ট রেকর্ডটি মুছে ফেলা হয়েছে।`;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, payPath);
   }
 }
 
@@ -2472,8 +2789,7 @@ export async function restoreWorkspaceBackup(
 
       validPaymentsCount += 1;
       const payId = sanitizeDocId(`pay_${String(p.id ?? idx + 1)}`, `pay_${idx + 1}`);
-      const methodRaw = String(p.method ?? 'Cash');
-      const method = methodRaw === 'bKash' ? 'bKash' : methodRaw === 'Nagad' ? 'Nagad' : 'Cash';
+      const method = normalizePaymentMethod(p.method);
       paymentWrites.push(() => ({
         ref: doc(db, 'workspaces', workspaceId, 'payments', payId),
         data: {

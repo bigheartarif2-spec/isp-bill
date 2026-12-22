@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Banknote, X } from 'lucide-react';
 import { addOneMonthYmd, formatBalanceLabel, formatTaka } from '../lib/api';
 import { collectBillRecord } from '../lib/firestoreService';
-import type { Customer, UserInfo } from '../types/isp';
+import type { Customer, PaymentMethod, UserInfo } from '../types/isp';
 
 interface CollectBillModalProps {
   workspaceId: string;
@@ -28,7 +28,7 @@ export function CollectBillModal({
 
   const [amount, setAmount] = useState<number>(defaultAmount);
   const [discount, setDiscount] = useState<number>(0);
-  const [method, setMethod] = useState<'Cash' | 'bKash' | 'Nagad'>('Cash');
+  const [method, setMethod] = useState<PaymentMethod>('Cash');
   const [extendMonth, setExtendMonth] = useState(true);
   const [customNewExpiry, setCustomNewExpiry] = useState(suggestedNextExpiry);
   const [reEnableStatus, setReEnableStatus] = useState(true);
@@ -196,8 +196,8 @@ export function CollectBillModal({
 
           <div>
             <label className="block text-sm font-medium text-slate-700 mb-1">পেমেন্ট মাধ্যম *</label>
-            <div className="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-lg">
-              {(['Cash', 'bKash', 'Nagad'] as const).map((m) => (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-slate-100 p-1 rounded-lg">
+              {(['Cash', 'bKash', 'Nagad', 'Pay Bill'] as const).map((m) => (
                 <button
                   key={m}
                   type="button"
@@ -208,7 +208,13 @@ export function CollectBillModal({
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  {m === 'Cash' ? 'ক্যাশ' : m === 'bKash' ? 'বিকাশ' : 'নগদ'}
+                  {m === 'Cash'
+                    ? 'ক্যাশ'
+                    : m === 'bKash'
+                    ? 'বিকাশ'
+                    : m === 'Nagad'
+                    ? 'নগদ'
+                    : 'পে বিল'}
                 </button>
               ))}
             </div>

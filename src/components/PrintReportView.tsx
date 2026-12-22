@@ -64,9 +64,11 @@ export function PrintReportView({ workspaceId, areas, today, company }: PrintRep
       const nodeRect = node.getBoundingClientRect();
       const captureWidth = Math.max(node.scrollWidth, node.offsetWidth);
       const captureHeight = Math.max(node.scrollHeight, node.offsetHeight);
+      // Scale pixelRatio down on very tall reports to stay well within low-RAM browser canvas limits
+      const pixelRatio = captureHeight > 12000 ? 1.2 : captureHeight > 6000 ? 1.5 : 2;
       const captureOpts = {
         backgroundColor: '#ffffff',
-        pixelRatio: 2,
+        pixelRatio,
         width: captureWidth,
         height: captureHeight,
         style: {
@@ -125,71 +127,93 @@ export function PrintReportView({ workspaceId, areas, today, company }: PrintRep
       let offsetY = 0;
       let pageIndex = 0;
 
-      while (offsetY < canvas.height) {
-        const repeatHeader = pageIndex > 0 && theadBottomPx > 0 && offsetY >= theadBottomPx;
-        const headerOffsetPx = repeatHeader ? theadBottomPx : 0;
-        const availableBodyHeightPx = Math.max(200, fullPageHeightPx - headerOffsetPx);
-        const maxBottomPx = Math.min(canvas.height, offsetY + availableBodyHeightPx);
+      const useJpeg = canvas.height > 4000;
+      const imgFormat = useJpeg ? 'JPEG' : 'PNG';
+      const imgMime = useJpeg ? 'image/jpeg' : 'image/png';
+      const imgQuality = useJpeg ? 0.88 : undefined;
 
-        let cutY = maxBottomPx;
-        if (cutY < canvas.height) {
-          const straddling = blocks.find((b) => b.top < maxBottomPx && b.bottom > maxBottomPx);
-          if (straddling && straddling.top > offsetY + 20) {
-            cutY = straddling.top;
+      try {
+        while (offsetY < canvas.height) {
+          const repeatHeader = pageIndex > 0 && theadBottomPx > 0 && offsetY >= theadBottomPx;
+          const headerOffsetPx = repeatHeader ? theadBottomPx : 0;
+          const availableBodyHeightPx = Math.max(200, fullPageHeightPx - headerOffsetPx);
+          const maxBottomPx = Math.min(canvas.height, offsetY + availableBodyHeightPx);
+
+          let cutY = maxBottomPx;
+          if (cutY < canvas.height) {
+            const straddling = blocks.find((b) => b.top < maxBottomPx && b.bottom > maxBottomPx);
+            if (straddling && straddling.top > offsetY + 20) {
+              cutY = straddling.top;
+            }
           }
-        }
 
-        if (cutY <= offsetY) {
-          cutY = maxBottomPx;
-        }
+          if (cutY <= offsetY) {
+            cutY = maxBottomPx;
+          }
 
-        const bodySliceHeightPx = cutY - offsetY;
-        const pageCanvas = document.createElement('canvas');
-        pageCanvas.width = canvas.width;
-        pageCanvas.height = headerOffsetPx + bodySliceHeightPx;
+          const bodySliceHeightPx = cutY - offsetY;
+          const pageCanvas = document.createElement('canvas');
+          pageCanvas.width = canvas.width;
+          pageCanvas.height = headerOffsetPx + bodySliceHeightPx;
 
-        const ctx = pageCanvas.getContext('2d');
-        if (ctx) {
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
+          const ctx = pageCanvas.getContext('2d');
+          if (ctx) {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
 
-          if (repeatHeader) {
+            if (repeatHeader) {
+              ctx.drawImage(
+                canvas,
+                0,
+                0,
+                canvas.width,
+                theadBottomPx,
+                0,
+                0,
+                canvas.width,
+                theadBottomPx
+              );
+            }
+
             ctx.drawImage(
               canvas,
               0,
-              0,
+              offsetY,
               canvas.width,
-              theadBottomPx,
+              bodySliceHeightPx,
               0,
-              0,
+              headerOffsetPx,
               canvas.width,
-              theadBottomPx
+              bodySliceHeightPx
             );
           }
 
-          ctx.drawImage(
-            canvas,
-            0,
-            offsetY,
-            canvas.width,
-            bodySliceHeightPx,
-            0,
-            headerOffsetPx,
-            canvas.width,
-            bodySliceHeightPx
+          const imgData = pageCanvas.toDataURL(imgMime, imgQuality);
+          const pageSliceHeightMm = pageCanvas.height / pxPerMm;
+          pageCanvas.width = 0;
+          pageCanvas.height = 0;
+
+          if (pageIndex > 0) {
+            pdf.addPage();
+          }
+          pdf.addImage(
+            imgData,
+            imgFormat,
+            marginMm,
+            marginMm,
+            printableWidthMm,
+            pageSliceHeightMm,
+            undefined,
+            'FAST'
           );
+
+          offsetY = cutY;
+          pageIndex += 1;
+          await new Promise((resolve) => setTimeout(resolve, 0));
         }
-
-        const imgData = pageCanvas.toDataURL('image/png');
-        const pageSliceHeightMm = pageCanvas.height / pxPerMm;
-
-        if (pageIndex > 0) {
-          pdf.addPage();
-        }
-        pdf.addImage(imgData, 'PNG', marginMm, marginMm, printableWidthMm, pageSliceHeightMm);
-
-        offsetY = cutY;
-        pageIndex += 1;
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
       }
 
       pdf.save(`isp-billing-report-${today}.pdf`);

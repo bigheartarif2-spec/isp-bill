@@ -282,6 +282,11 @@ service cloud.firestore {
           'status',
           'notes',
           'lastBilledMonth',
+          'dueRechargeActive',
+          'dueRechargeUntil',
+          'dueRechargeNote',
+          'dueRechargeBy',
+          'dueRechargeAt',
           'createdAt',
           'updatedAt'
         ])
@@ -300,6 +305,11 @@ service cloud.firestore {
         && data.status in ['active', 'disabled']
         && data.notes is string && data.notes.size() <= 400
         && (!('lastBilledMonth' in data) || (data.lastBilledMonth is string && data.lastBilledMonth.size() <= 7))
+        && (!('dueRechargeActive' in data) || data.dueRechargeActive is bool)
+        && (!('dueRechargeUntil' in data) || (data.dueRechargeUntil is string && (data.dueRechargeUntil == '' || isValidDateYmd(data.dueRechargeUntil))))
+        && (!('dueRechargeNote' in data) || (data.dueRechargeNote is string && data.dueRechargeNote.size() <= 200))
+        && (!('dueRechargeBy' in data) || (data.dueRechargeBy is string && data.dueRechargeBy.size() <= 120))
+        && (!('dueRechargeAt' in data) || (data.dueRechargeAt is string && data.dueRechargeAt.size() <= 25))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -353,7 +363,7 @@ service cloud.firestore {
         && (!('isPartial' in data) || data.isPartial is bool)
         && (!('area' in data) || (data.area is string && data.area.size() <= 80))
         && (!('pop' in data) || (data.pop is string && data.pop.size() <= 80))
-        && data.method in ['Cash', 'bKash', 'Nagad']
+        && data.method in ['Cash', 'bKash', 'Nagad', 'Pay Bill']
         && data.previousBalance is number
         && data.newBalance is number
         && isValidDateYmd(data.previousExpiry)
@@ -495,6 +505,9 @@ service cloud.firestore {
         && data.action in [
           'bill_collect',
           'bill_generate',
+          'due_recharge',
+          'payment_update',
+          'payment_delete',
           'customer_create',
           'customer_update',
           'customer_delete',
@@ -1014,8 +1027,31 @@ service cloud.firestore {
               ])
             )
             || (
+              (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)))
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'expiryDate',
+                'status',
+                'dueRechargeActive',
+                'dueRechargeUntil',
+                'dueRechargeNote',
+                'dueRechargeBy',
+                'dueRechargeAt',
+                'updatedAt'
+              ])
+            )
+            || (
               hasWorkspacePerm(workspaceId, 'collect_bill')
-              && incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'expiryDate', 'status', 'updatedAt'])
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'balance',
+                'expiryDate',
+                'status',
+                'dueRechargeActive',
+                'updatedAt'
+              ])
+              && (
+                !('dueRechargeActive' in incoming().diff(existing()).affectedKeys())
+                || incoming().dueRechargeActive == false
+              )
             )
           );
         allow delete: if isVerifiedUser()
@@ -1039,6 +1075,30 @@ service cloud.firestore {
           && incoming().createdAt == request.time
           && exists(/databases/$(database)/documents/workspaces/$(workspaceId)/customers/$(incoming().customerId))
           && hasWorkspacePerm(workspaceId, 'collect_bill');
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(paymentId)
+          && isValidPayment(incoming())
+          && incoming().customerId == existing().customerId
+          && incoming().customerCode == existing().customerCode
+          && incoming().pppoeUsername == existing().pppoeUsername
+          && incoming().fullName == existing().fullName
+          && incoming().previousBalance == existing().previousBalance
+          && incoming().previousExpiry == existing().previousExpiry
+          && incoming().collectedBy == existing().collectedBy
+          && incoming().collectedByUid == existing().collectedByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'amount',
+            'discount',
+            'isPartial',
+            'method',
+            'newBalance',
+            'newExpiry',
+            'note',
+            'paidAt'
+          ])
+          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)));
         allow delete: if isVerifiedUser()
           && isValidId(workspaceId)
           && isValidId(paymentId)

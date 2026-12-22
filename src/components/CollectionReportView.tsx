@@ -21,6 +21,7 @@ interface SummaryRow {
   cash: number;
   bkash: number;
   nagad: number;
+  payBill: number;
   discount: number;
   partialCount: number;
   total: number;
@@ -73,6 +74,7 @@ export function CollectionReportView({
     let cash = 0;
     let bkash = 0;
     let nagad = 0;
+    let payBill = 0;
     let partialCount = 0;
 
     for (const p of filteredPayments) {
@@ -81,6 +83,7 @@ export function CollectionReportView({
       if (p.method === 'Cash') cash += Number(p.amount) || 0;
       else if (p.method === 'bKash') bkash += Number(p.amount) || 0;
       else if (p.method === 'Nagad') nagad += Number(p.amount) || 0;
+      else if (p.method === 'Pay Bill') payBill += Number(p.amount) || 0;
       if (p.is_partial) partialCount += 1;
     }
 
@@ -91,6 +94,7 @@ export function CollectionReportView({
       cash,
       bkash,
       nagad,
+      payBill,
       partialCount,
     };
   }, [filteredPayments]);
@@ -113,6 +117,7 @@ export function CollectionReportView({
         cash: 0,
         bkash: 0,
         nagad: 0,
+        payBill: 0,
         discount: 0,
         partialCount: 0,
         total: 0,
@@ -124,6 +129,7 @@ export function CollectionReportView({
       if (p.method === 'Cash') row.cash += amt;
       else if (p.method === 'bKash') row.bkash += amt;
       else if (p.method === 'Nagad') row.nagad += amt;
+      else if (p.method === 'Pay Bill') row.payBill += amt;
       if (p.is_partial) row.partialCount += 1;
       map.set(label, row);
     }
@@ -148,6 +154,7 @@ export function CollectionReportView({
       'ক্যাশ (৳)': r.cash,
       'বিকাশ (৳)': r.bkash,
       'নগদ (৳)': r.nagad,
+      'পে বিল (৳)': r.payBill,
       'ছাড় / ডিসকাউন্ট (৳)': r.discount,
       'মোট আদায় (৳)': r.total,
     }));
@@ -292,7 +299,7 @@ export function CollectionReportView({
       </div>
 
       {/* KPI Summary */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <div className="text-xs text-slate-500">মোট আদায়</div>
           <div className="text-xl font-bold font-mono tabular-nums text-emerald-700 mt-1">
@@ -316,6 +323,12 @@ export function CollectionReportView({
           <div className="text-xs text-slate-500">নগদ</div>
           <div className="text-lg font-bold font-mono tabular-nums text-slate-900 mt-1">
             {formatTaka(totals.nagad)}
+          </div>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <div className="text-xs text-slate-500">পে বিল</div>
+          <div className="text-lg font-bold font-mono tabular-nums text-slate-900 mt-1">
+            {formatTaka(totals.payBill)}
           </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -345,6 +358,7 @@ export function CollectionReportView({
                 <th className="py-2.5 px-4 font-semibold text-right">ক্যাশ</th>
                 <th className="py-2.5 px-4 font-semibold text-right">বিকাশ</th>
                 <th className="py-2.5 px-4 font-semibold text-right">নগদ</th>
+                <th className="py-2.5 px-4 font-semibold text-right">পে বিল</th>
                 <th className="py-2.5 px-4 font-semibold text-right">ছাড়</th>
                 <th className="py-2.5 px-4 font-semibold text-right">মোট আদায়</th>
               </tr>
@@ -352,7 +366,7 @@ export function CollectionReportView({
             <tbody className="divide-y divide-slate-200">
               {activeRows.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-10 text-center text-xs text-slate-500">
+                  <td colSpan={8} className="py-10 text-center text-xs text-slate-500">
                     নির্বাচিত তারিখের মধ্যে কোনো আদায়ের তথ্য পাওয়া যায়নি।
                   </td>
                 </tr>
@@ -379,6 +393,9 @@ export function CollectionReportView({
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700">
                       {formatTaka(row.nagad)}
                     </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700">
+                      {formatTaka(row.payBill)}
+                    </td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums text-amber-700">
                       {row.discount > 0 ? formatTaka(row.discount) : '-'}
                     </td>
@@ -402,6 +419,9 @@ export function CollectionReportView({
                   </td>
                   <td className="py-2.5 px-4 text-right font-mono tabular-nums">
                     {formatTaka(totals.nagad)}
+                  </td>
+                  <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                    {formatTaka(totals.payBill)}
                   </td>
                   <td className="py-2.5 px-4 text-right font-mono tabular-nums text-amber-800">
                     {formatTaka(totals.discount)}

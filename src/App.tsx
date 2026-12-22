@@ -8,6 +8,7 @@ import {
   Check,
   ChevronDown,
   ClipboardList,
+  Clock,
   Cloud,
   Database,
   Download,
@@ -40,14 +41,24 @@ import {
 } from './components/BulkCustomerMemoModal';
 import { CollectBillModal } from './components/CollectBillModal';
 import { CollectionReportView } from './components/CollectionReportView';
+import { CustomerAvatar } from './components/CustomerAvatar';
 import { CustomerMemoModal } from './components/CustomerMemoModal';
 import { CustomerModal } from './components/CustomerModal';
+import { CustomerProfileDrawer } from './components/CustomerProfileDrawer';
 import { DashboardCharts } from './components/DashboardCharts';
+import { DashboardInsightsRow } from './components/DashboardInsightsRow';
+import { DashboardKpiGrid } from './components/DashboardKpiGrid';
+import { CustomerTableSkeletonRows, DashboardSkeleton } from './components/DashboardSkeleton';
+import { DeletePaymentModal } from './components/DeletePaymentModal';
+import { DueRechargeModal } from './components/DueRechargeModal';
+import { EditPaymentModal } from './components/EditPaymentModal';
 import { ExpensesView } from './components/ExpensesView';
 import { InventoryView } from './components/InventoryView';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import { MonthlyBillGeneratorModal } from './components/MonthlyBillGeneratorModal';
 import { SpreadsheetImportModal } from './components/SpreadsheetImportModal';
 import { PrintReportView } from './components/PrintReportView';
+import { SidebarCustomerSearch } from './components/SidebarCustomerSearch';
 import { ReminderModal } from './components/ReminderModal';
 import { SettingsView } from './components/SettingsView';
 import { SuperAdminView } from './components/SuperAdminView';
@@ -55,12 +66,14 @@ import { formatBalanceLabel, formatMethodBn, formatTaka } from './lib/api';
 import { exportCustomersToSpreadsheet } from './lib/customerExport';
 import { auth } from './lib/firebase';
 import {
+  addDaysToYmd,
   bootstrapSignedInUser,
   computeCustomerCounts,
   deleteCustomerRecord,
   deleteCustomersBulkBySuperAdmin,
   exportWorkspaceBackup,
   fetchSuperAdminWorkspaces,
+  fetchWorkspaceExpenses,
   fetchWorkspaceSnapshot,
   filterCustomerList,
   getTodayDhakaYmd,
@@ -74,6 +87,7 @@ import type {
   AreaItem,
   Customer,
   DashboardData,
+  ExpenseItem,
   PackageItem,
   Payment,
   PopItem,
@@ -108,6 +122,39 @@ const TAB_LABELS: Record<ActiveTab, string> = {
   superadmin: 'সুপার অ্যাডমিন অনুমোদন',
 };
 
+const BN_MONTH_NAMES = [
+  'জানুয়ারি',
+  'ফেব্রুয়ারি',
+  'মার্চ',
+  'এপ্রিল',
+  'মে',
+  'জুন',
+  'জুলাই',
+  'আগস্ট',
+  'সেপ্টেম্বর',
+  'অক্টোবর',
+  'নভেম্বর',
+  'ডিসেম্বর',
+];
+
+function getBengaliGreeting(): string {
+  const hour = new Date().getHours();
+  if (hour >= 5 && hour < 12) return 'শুভ সকাল';
+  if (hour >= 12 && hour < 15) return 'শুভ দুপুর';
+  if (hour >= 15 && hour < 18) return 'শুভ বিকাল';
+  if (hour >= 18 && hour < 21) return 'শুভ সন্ধ্যা';
+  return 'শুভ রাত্রি';
+}
+
+function formatBengaliDate(ymd: string): string {
+  const parts = ymd.split('-');
+  if (parts.length !== 3) return ymd;
+  const year = parts[0];
+  const monthIdx = Math.max(0, Math.min(11, Number(parts[1]) - 1));
+  const day = Number(parts[2]);
+  return `${day} ${BN_MONTH_NAMES[monthIdx]}, ${year}`;
+}
+
 export default function App() {
   const [authChecking, setAuthChecking] = useState(true);
   const [pendingFirebaseUser, setPendingFirebaseUser] = useState<User | null>(null);
@@ -130,6 +177,7 @@ export default function App() {
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [allCustomers, setAllCustomers] = useState<Customer[]>([]);
   const [allPayments, setAllPayments] = useState<Payment[]>([]);
+  const [allExpenses, setAllExpenses] = useState<ExpenseItem[]>([]);
   const [defaultPackages, setDefaultPackages] = useState<PackageItem[]>([]);
   const [packages, setPackages] = useState<PackageItem[]>([]);
   const [defaultAreas, setDefaultAreas] = useState<AreaItem[]>([]);
@@ -156,6 +204,10 @@ export default function App() {
   const [customerModalOpen, setCustomerModalOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [collectTarget, setCollectTarget] = useState<Customer | null>(null);
+  const [profileTarget, setProfileTarget] = useState<Customer | null>(null);
+  const [dueRechargeTarget, setDueRechargeTarget] = useState<Customer | null>(null);
+  const [editPaymentTarget, setEditPaymentTarget] = useState<Payment | null>(null);
+  const [deletePaymentTarget, setDeletePaymentTarget] = useState<Payment | null>(null);
   const [reminderTarget, setReminderTarget] = useState<Customer | null>(null);
   const [memoTarget, setMemoTarget] = useState<{ customer: Customer; initialPaymentId?: string } | null>(
     null
@@ -285,7 +337,13 @@ export default function App() {
     if (!user) return;
     setLoadingData(true);
     try {
-      const snapshot = await fetchWorkspaceSnapshot(user.workspaceId, user);
+      const canFetchExpenses = user.role === 'super_admin' || user.role === 'owner';
+      const [snapshot, expenseList] = await Promise.all([
+        fetchWorkspaceSnapshot(user.workspaceId, user),
+        canFetchExpenses
+          ? fetchWorkspaceExpenses(user.workspaceId).catch(() => [] as ExpenseItem[])
+          : Promise.resolve([] as ExpenseItem[]),
+      ]);
       setDashboard(snapshot.dashboard);
       setAllCustomers(snapshot.allCustomers);
       setDefaultPackages(snapshot.defaultPackages);
@@ -295,6 +353,7 @@ export default function App() {
       setDefaultPops(snapshot.defaultPops);
       setWorkspacePops(snapshot.workspacePops);
       setAllPayments(snapshot.allPayments);
+      setAllExpenses(expenseList);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'তথ্য লোড করা যায়নি।';
       notify(msg, true);
@@ -451,6 +510,7 @@ export default function App() {
   }, [user, dashboard?.today, canManageWorkspace, notify]);
 
   const today = dashboard?.today || getTodayDhakaYmd();
+  const tomorrow = useMemo(() => addDaysToYmd(today, 1), [today]);
 
   const customerCounts = useMemo(
     () => computeCustomerCounts(allCustomers, today),
@@ -878,7 +938,7 @@ export default function App() {
 
         {/* Sidebar */}
         <aside
-          className={`no-print fixed lg:sticky lg:top-0 lg:h-screen inset-y-0 left-0 z-50 w-64 shrink-0 app-sidebar border-r flex flex-col justify-between overflow-hidden transition-transform duration-200 lg:translate-x-0 ${
+          className={`no-print fixed lg:sticky lg:top-0 lg:h-screen inset-y-0 left-0 z-50 w-64 shrink-0 app-sidebar border-r flex flex-col justify-between overflow-hidden lg:overflow-visible transition-transform duration-200 lg:translate-x-0 ${
             mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
         >
@@ -897,7 +957,35 @@ export default function App() {
               </button>
             </div>
 
-            <nav className="p-3 space-y-1 flex-1 overflow-y-auto">
+            {(hasPerm('view_customers') || canPrintMemos) && (
+              <SidebarCustomerSearch
+                customers={allCustomers}
+                canCollectBill={hasPerm('collect_bill')}
+                canPrintMemo={canPrintMemos}
+                onSelectCustomer={(cust) => {
+                  resetCustomerFilters();
+                  setSearchQuery(cust.customer_code || cust.pppoe_username || cust.full_name);
+                  setActiveTab('customers');
+                  setMobileMenuOpen(false);
+                }}
+                onViewAllMatches={(q) => {
+                  resetCustomerFilters();
+                  setSearchQuery(q);
+                  setActiveTab('customers');
+                  setMobileMenuOpen(false);
+                }}
+                onCollectBill={(cust) => {
+                  setCollectTarget(cust);
+                  setMobileMenuOpen(false);
+                }}
+                onOpenMemo={(cust) => {
+                  setMemoTarget({ customer: cust });
+                  setMobileMenuOpen(false);
+                }}
+              />
+            )}
+
+            <nav className="p-3 pt-2 space-y-1 flex-1 overflow-y-auto">
               {navItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = resolvedActiveTab === item.id;
@@ -982,7 +1070,7 @@ export default function App() {
 
             <div className="flex items-center gap-3 shrink-0">
               <span className="hidden md:inline text-xs font-mono text-slate-500">আজ: {today}</span>
-              {hasPerm('add_customer') && (
+              {hasPerm('add_customer') && resolvedActiveTab !== 'dashboard' && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1042,7 +1130,7 @@ export default function App() {
             </div>
           )}
 
-          <main className="flex-1 p-4 lg:p-8 max-w-[1400px] w-full mx-auto space-y-6 print-main">
+          <main className="flex-1 p-4 pb-24 lg:p-8 lg:pb-8 max-w-[1400px] w-full mx-auto space-y-6 print-main">
             {navItems.length === 0 && (
               <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2">
                 <h2 className="text-base font-bold text-slate-900">কোনো সেকশন দেখার অনুমতি নেই</h2>
@@ -1054,208 +1142,467 @@ export default function App() {
 
             {/* DASHBOARD VIEW */}
             {resolvedActiveTab === 'dashboard' && canShowDashboard && (
-              <>
-                {!dashboard?.summaryHidden && hasPerm('view_dashboard_summary') && (
-                  <section className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 bg-white border border-slate-200 rounded-xl divide-y md:divide-y-0 md:divide-x divide-slate-200 overflow-hidden">
-                    <div className="p-5">
-                      <div className="text-xs text-slate-500 font-medium">মোট গ্রাহক</div>
-                      <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-slate-900">
-                        {dashboard?.summary?.totalCustomers ?? 0}
-                      </div>
+              loadingData && !dashboard ? (
+                <DashboardSkeleton />
+              ) : (
+                <div className="space-y-6 app-fade-in">
+                  {/* Welcome + Quick Actions Bar */}
+                  <section className="bg-white border border-slate-200 rounded-xl px-5 py-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4 app-card">
+                    <div className="min-w-0">
+                      <h2 className="text-base sm:text-lg font-bold text-slate-900 truncate">
+                        {getBengaliGreeting()}, {user.fullName || user.username}
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        আজ {formatBengaliDate(today)} · {company.company_name || user.workspaceName}
+                      </p>
                     </div>
-                    <div className="p-5">
-                      <div className="text-xs text-slate-500 font-medium">চালু গ্রাহক</div>
-                      <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-emerald-700">
-                        {dashboard?.summary?.activeCustomers ?? 0}
-                      </div>
-                    </div>
-                    <div className="p-5">
-                      <div className="text-xs text-slate-500 font-medium">বন্ধ গ্রাহক</div>
-                      <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-red-600">
-                        {dashboard?.summary?.disabledCustomers ?? 0}
-                      </div>
-                    </div>
-                    <div className="p-5">
-                      <div className="text-xs text-slate-500 font-medium">চলতি মাসের আদায়</div>
-                      <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-blue-700">
-                        {formatTaka(dashboard?.summary?.monthCollection ?? 0)}
-                      </div>
-                    </div>
-                    <div className="p-5 col-span-2 md:col-span-1">
-                      <div className="text-xs text-slate-500 font-medium">মোট বকেয়া</div>
-                      <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-red-700">
-                        {formatTaka(dashboard?.summary?.totalDue ?? 0)}
-                      </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {hasPerm('add_customer') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingCustomer(null);
+                            setCustomerModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer whitespace-nowrap transition-colors"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>নতুন গ্রাহক</span>
+                        </button>
+                      )}
+                      {hasPerm('collect_bill') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            resetCustomerFilters();
+                            setStatusFilter('due');
+                            setActiveTab('customers');
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg cursor-pointer whitespace-nowrap transition-colors"
+                        >
+                          <Banknote className="w-3.5 h-3.5" />
+                          <span>বিল আদায়</span>
+                        </button>
+                      )}
+                      {canManageWorkspace && (
+                        <button
+                          type="button"
+                          onClick={() => setBillGenOpen(true)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-lg cursor-pointer whitespace-nowrap transition-colors"
+                        >
+                          <CalendarPlus className="w-3.5 h-3.5" />
+                          <span>মাসিক বিল জেনারেট</span>
+                        </button>
+                      )}
+                      {canPrintMemos && (
+                        <button
+                          type="button"
+                          disabled={allCustomers.length === 0}
+                          onClick={() =>
+                            setBulkMemoConfig({
+                              layout: 'pos80',
+                              scope: 'all',
+                              autoPrint: true,
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-slate-100 border border-slate-200 hover:bg-slate-200/80 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap transition-colors"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          <span>POS প্রিন্ট</span>
+                        </button>
+                      )}
                     </div>
                   </section>
-                )}
 
-                {!dashboard?.summaryHidden && hasPerm('view_dashboard_summary') && (
-                  <DashboardCharts
-                    allCustomers={allCustomers}
-                    allPayments={allPayments}
-                    today={today}
-                  />
-                )}
+                  {!dashboard?.summaryHidden && hasPerm('view_dashboard_summary') && (
+                    <DashboardKpiGrid
+                      allCustomers={allCustomers}
+                      allPayments={allPayments}
+                      allExpenses={allExpenses}
+                      today={today}
+                      canManageExpenses={canManageWorkspace}
+                      onNavigatePayments={() => {
+                        setPaymentMethodFilter('all');
+                        setActiveTab('payments');
+                      }}
+                      onNavigateExpenses={() => {
+                        setActiveTab('expenses');
+                      }}
+                      onNavigateCustomers={(preset) => {
+                        resetCustomerFilters();
+                        if (preset === 'active') {
+                          setStatusFilter('active');
+                        } else if (preset === 'due') {
+                          setBalanceFilter('due');
+                        } else if (preset === 'expiring_7d') {
+                          setExpiryFilter('expiring_7d');
+                        } else if (preset === 'newest') {
+                          setSortBy('newest');
+                        }
+                        setActiveTab('customers');
+                      }}
+                    />
+                  )}
 
-                {(hasPerm('view_customers') || hasPerm('view_payments')) && (
-                  <section className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-                    {hasPerm('view_customers') && (
-                      <div
-                        className={`${
-                          hasPerm('view_payments') ? 'xl:col-span-7' : 'xl:col-span-12'
-                        } bg-white border border-slate-200 rounded-xl overflow-hidden`}
-                      >
-                        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
-                          <div>
-                            <h2 className="text-sm font-bold text-slate-900">
-                              আজ মেয়াদ শেষ ও মেয়াদোত্তীর্ণ গ্রাহক
-                            </h2>
-                            <p className="text-xs text-slate-500 mt-0.5">
-                              তারিখ {today} বা তার আগে যাদের মেয়াদ শেষ হচ্ছে
-                            </p>
+                  {/* Payment Method Ratio Breakdown + DUE Recharge Alert Card */}
+                  {!dashboard?.summaryHidden && (hasPerm('view_payments') || hasPerm('view_customers')) && (
+                    <DashboardInsightsRow
+                      allCustomers={allCustomers}
+                      allPayments={allPayments}
+                      today={today}
+                      showPaymentBreakdown={hasPerm('view_payments')}
+                      onSelectPaymentMethod={(method) => {
+                        setPaymentMethodFilter(method);
+                        setActiveTab('payments');
+                      }}
+                      onOpenDueRechargeList={() => {
+                        resetCustomerFilters();
+                        setStatusFilter('due_recharge');
+                        setActiveTab('customers');
+                      }}
+                    />
+                  )}
+
+                  {!dashboard?.summaryHidden && hasPerm('view_dashboard_summary') && (
+                    <DashboardCharts
+                      allCustomers={allCustomers}
+                      allPayments={allPayments}
+                      today={today}
+                    />
+                  )}
+
+                  {(hasPerm('view_customers') || hasPerm('view_payments')) && (
+                    <section className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+                      {hasPerm('view_customers') && (
+                        <div
+                          className={`${
+                            hasPerm('view_payments') ? 'xl:col-span-7' : 'xl:col-span-12'
+                          } bg-white border border-slate-200 rounded-xl overflow-hidden app-card`}
+                        >
+                          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+                            <div>
+                              <h2 className="text-sm font-bold text-slate-900">
+                                মেয়াদ শেষ ও আগামীকাল শেষ হবে
+                              </h2>
+                              <p className="text-xs text-slate-500 mt-0.5">
+                                তারিখ {tomorrow} বা তার আগে যাদের মেয়াদ শেষ হচ্ছে
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setStatusFilter('expiring_today');
+                                setActiveTab('customers');
+                              }}
+                              className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer whitespace-nowrap"
+                            >
+                              সব দেখুন
+                            </button>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setStatusFilter('expiring_today');
-                              setActiveTab('customers');
-                            }}
-                            className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer whitespace-nowrap"
-                          >
-                            সব দেখুন
-                          </button>
-                        </div>
 
-                        <div className="overflow-x-auto">
-                          <table className="w-full text-left border-collapse text-sm">
-                            <thead>
-                              <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
-                                <th className="py-2.5 px-4 font-semibold">গ্রাহক / PPPoE</th>
-                                <th className="py-2.5 px-4 font-semibold">মেয়াদ</th>
-                                <th className="py-2.5 px-4 font-semibold text-right">ব্যালেন্স</th>
-                                {hasPerm('collect_bill') && (
-                                  <th className="py-2.5 px-4 font-semibold text-right">অ্যাকশন</th>
-                                )}
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-200">
-                              {!dashboard?.expiringToday?.length ? (
-                                <tr>
-                                  <td
-                                    colSpan={hasPerm('collect_bill') ? 4 : 3}
-                                    className="py-8 text-center text-xs text-slate-500"
-                                  >
-                                    আজ মেয়াদ শেষ হচ্ছে এমন কোনো গ্রাহক নেই।
-                                  </td>
-                                </tr>
-                              ) : (
-                                dashboard.expiringToday.map((c) => (
-                                  <tr key={c.id} className="hover:bg-slate-50">
-                                    <td className="py-2.5 px-4">
-                                      <div className="font-medium text-slate-900">{c.full_name}</div>
-                                      <div className="text-xs text-slate-500 font-mono">
-                                        {c.pppoe_username} · {c.mobile}
-                                      </div>
-                                    </td>
-                                    <td className="py-2.5 px-4 font-mono text-xs tabular-nums">
-                                      <span
-                                        className={
-                                          c.expiry_date < today
-                                            ? 'text-red-700 font-semibold'
-                                            : 'text-amber-700 font-semibold'
-                                        }
+                          {/* Mobile Zero-Scroll Card View */}
+                          <div className="md:hidden divide-y divide-slate-200">
+                            {!dashboard?.expiringToday?.length ? (
+                              <div className="py-8 px-4 text-center text-xs text-slate-500">
+                                আজ বা আগামীকাল মেয়াদ শেষ হচ্ছে এমন কোনো গ্রাহক নেই।
+                              </div>
+                            ) : (
+                              dashboard.expiringToday.map((c) => {
+                                const isExpired = c.expiry_date < today;
+                                const isExpiringToday = c.expiry_date === today;
+                                const isExpiringTomorrow = c.expiry_date === tomorrow;
+                                return (
+                                  <div key={c.id} className="p-4 space-y-2.5 hover:bg-slate-50/80 transition-colors">
+                                    <div className="flex items-start justify-between gap-2.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => setProfileTarget(c)}
+                                        className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
                                       >
-                                        {c.expiry_date}
-                                      </span>
-                                    </td>
-                                    <td className="py-2.5 px-4 text-right font-mono text-xs tabular-nums">
-                                      <span className={c.balance < 0 ? 'text-red-700 font-semibold' : 'text-slate-700'}>
+                                        <CustomerAvatar name={c.full_name} size="sm" />
+                                        <div className="min-w-0">
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            <span className="font-semibold text-sm text-slate-900 group-hover:text-blue-700 truncate">
+                                              {c.full_name}
+                                            </span>
+                                            {c.due_recharge_active && (
+                                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-violet-50 text-violet-800 border border-violet-200 whitespace-nowrap">
+                                                DUE রিচার্জ
+                                              </span>
+                                            )}
+                                          </div>
+                                          <div className="text-xs text-slate-500 font-mono truncate">
+                                            {c.pppoe_username} · {c.mobile}
+                                          </div>
+                                        </div>
+                                      </button>
+                                      <span
+                                        className={`font-mono text-xs font-bold tabular-nums shrink-0 ${
+                                          c.balance < 0 ? 'text-red-700' : 'text-slate-700'
+                                        }`}
+                                      >
                                         {formatBalanceLabel(c.balance)}
                                       </span>
-                                    </td>
-                                    {hasPerm('collect_bill') && (
-                                      <td className="py-2.5 px-4 text-right">
-                                        <div className="inline-flex items-center gap-1.5">
+                                    </div>
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                                        <span
+                                          className={`font-mono tabular-nums ${
+                                            isExpired
+                                              ? 'text-red-700 font-semibold'
+                                              : isExpiringToday
+                                              ? 'text-orange-700 font-semibold'
+                                              : isExpiringTomorrow
+                                              ? 'text-sky-700 font-semibold'
+                                              : 'text-slate-700'
+                                          }`}
+                                        >
+                                          {c.expiry_date}
+                                        </span>
+                                        {isExpired ? (
+                                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-red-50 text-red-700 border border-red-200 whitespace-nowrap">
+                                            মেয়াদোত্তীর্ণ
+                                          </span>
+                                        ) : isExpiringToday ? (
+                                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-orange-50 text-orange-800 border border-orange-200 whitespace-nowrap">
+                                            আজ শেষ
+                                          </span>
+                                        ) : isExpiringTomorrow ? (
+                                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-sky-50 text-sky-800 border border-sky-200 whitespace-nowrap">
+                                            আগামীকাল শেষ
+                                          </span>
+                                        ) : null}
+                                      </div>
+                                      {hasPerm('collect_bill') && (
+                                        <div className="inline-flex items-center gap-1.5 shrink-0">
                                           <button
                                             type="button"
                                             onClick={() => setReminderTarget(c)}
-                                            title="SMS বা হোয়াটসঅ্যাপে বিল রিমাইন্ডার পাঠান"
-                                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md cursor-pointer whitespace-nowrap"
+                                            aria-label="রিমাইন্ডার"
+                                            className="p-1.5 text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md cursor-pointer"
                                           >
                                             <MessageCircle className="w-3.5 h-3.5" />
-                                            <span>রিমাইন্ডার</span>
                                           </button>
                                           <button
                                             type="button"
                                             onClick={() => setCollectTarget(c)}
-                                            className="px-2.5 py-1 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer whitespace-nowrap"
+                                            className="px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer whitespace-nowrap"
                                           >
                                             বিল আদায়
                                           </button>
                                         </div>
-                                      </td>
-                                    )}
-                                  </tr>
-                                ))
-                              )}
-                            </tbody>
-                          </table>
-                        </div>
-                      </div>
-                    )}
-
-                    {hasPerm('view_payments') && (
-                      <div
-                        className={`${
-                          hasPerm('view_customers') ? 'xl:col-span-5' : 'xl:col-span-12'
-                        } bg-white border border-slate-200 rounded-xl overflow-hidden`}
-                      >
-                        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
-                          <div>
-                            <h2 className="text-sm font-bold text-slate-900">সাম্প্রতিক বিল আদায়</h2>
-                            <p className="text-xs text-slate-500 mt-0.5">সর্বশেষ ৮টি পেমেন্ট রেকর্ড</p>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })
+                            )}
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => setActiveTab('payments')}
-                            className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer whitespace-nowrap"
-                          >
-                            সকল লেনদেন
-                          </button>
-                        </div>
 
-                        <div className="divide-y divide-slate-200">
-                          {!dashboard?.recentPayments?.length ? (
-                            <div className="py-8 text-center text-xs text-slate-500">
-                              এখনো কোনো পেমেন্ট রেকর্ড নেই।
-                            </div>
-                          ) : (
-                            dashboard.recentPayments.map((p) => (
-                              <div key={p.id} className="px-5 py-3 flex items-center justify-between gap-3">
-                                <div className="min-w-0">
-                                  <div className="text-sm font-medium text-slate-900 truncate">{p.full_name}</div>
-                                  <div className="text-xs text-slate-500 font-mono truncate">
-                                    {p.pppoe_username} · {formatMethodBn(p.method)} · {p.paid_at.slice(0, 10)}
-                                  </div>
-                                </div>
-                                <div className="text-right shrink-0">
-                                  <div className="text-sm font-bold font-mono tabular-nums text-emerald-700">
-                                    +{formatTaka(p.amount)}
-                                  </div>
-                                  <div className="text-[11px] font-mono text-slate-500">
-                                    মেয়াদ: {p.new_expiry}
-                                  </div>
-                                </div>
-                              </div>
-                            ))
-                          )}
+                          {/* Desktop Table View */}
+                          <div className="hidden md:block overflow-x-auto">
+                            <table className="w-full text-left border-collapse text-sm">
+                              <thead>
+                                <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                                  <th className="py-3 px-4 font-semibold">গ্রাহক / PPPoE</th>
+                                  <th className="py-3 px-4 font-semibold">মেয়াদ</th>
+                                  <th className="py-3 px-4 font-semibold text-right">ব্যালেন্স</th>
+                                  {hasPerm('collect_bill') && (
+                                    <th className="py-3 px-4 font-semibold text-right">অ্যাকশন</th>
+                                  )}
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-200">
+                                {!dashboard?.expiringToday?.length ? (
+                                  <tr>
+                                    <td
+                                      colSpan={hasPerm('collect_bill') ? 4 : 3}
+                                      className="py-8 text-center text-xs text-slate-500"
+                                    >
+                                      আজ বা আগামীকাল মেয়াদ শেষ হচ্ছে এমন কোনো গ্রাহক নেই।
+                                    </td>
+                                  </tr>
+                                ) : (
+                                  dashboard.expiringToday.map((c) => {
+                                    const isExpired = c.expiry_date < today;
+                                    const isExpiringToday = c.expiry_date === today;
+                                    const isExpiringTomorrow = c.expiry_date === tomorrow;
+                                    return (
+                                      <tr key={c.id} className="hover:bg-slate-50/90 transition-colors">
+                                        <td className="py-3 px-4">
+                                          <button
+                                            type="button"
+                                            onClick={() => setProfileTarget(c)}
+                                            className="flex items-center gap-2.5 text-left cursor-pointer group"
+                                          >
+                                            <CustomerAvatar name={c.full_name} size="sm" />
+                                            <div>
+                                              <div className="flex flex-wrap items-center gap-1.5">
+                                                <span className="font-semibold text-slate-900 group-hover:text-blue-700 transition-colors">
+                                                  {c.full_name}
+                                                </span>
+                                                {c.due_recharge_active && (
+                                                  <span
+                                                    title={
+                                                      [
+                                                        c.due_recharge_until
+                                                          ? `মেয়াদ: ${c.due_recharge_until}`
+                                                          : '',
+                                                        c.due_recharge_note || '',
+                                                        c.due_recharge_by ? `দিয়েছেন: ${c.due_recharge_by}` : '',
+                                                      ]
+                                                        .filter(Boolean)
+                                                        .join(' · ') || 'DUE রিচার্জ চালু'
+                                                    }
+                                                    className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-violet-50 text-violet-800 border border-violet-200 whitespace-nowrap"
+                                                  >
+                                                    DUE রিচার্জ
+                                                  </span>
+                                                )}
+                                              </div>
+                                              <div className="text-xs text-slate-500 font-mono">
+                                                {c.pppoe_username} · {c.mobile}
+                                              </div>
+                                            </div>
+                                          </button>
+                                        </td>
+                                        <td className="py-3 px-4 text-xs">
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            <span
+                                              className={`font-mono tabular-nums ${
+                                                isExpired
+                                                  ? 'text-red-700 font-semibold'
+                                                  : isExpiringToday
+                                                  ? 'text-orange-700 font-semibold'
+                                                  : isExpiringTomorrow
+                                                  ? 'text-sky-700 font-semibold'
+                                                  : 'text-slate-700'
+                                              }`}
+                                            >
+                                              {c.expiry_date}
+                                            </span>
+                                            {isExpired ? (
+                                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-red-50 text-red-700 border border-red-200 whitespace-nowrap">
+                                                মেয়াদোত্তীর্ণ
+                                              </span>
+                                            ) : isExpiringToday ? (
+                                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-orange-50 text-orange-800 border border-orange-200 whitespace-nowrap">
+                                                আজ শেষ
+                                              </span>
+                                            ) : isExpiringTomorrow ? (
+                                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-sky-50 text-sky-800 border border-sky-200 whitespace-nowrap">
+                                                আগামীকাল শেষ
+                                              </span>
+                                            ) : null}
+                                          </div>
+                                        </td>
+                                        <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">
+                                          <span className={c.balance < 0 ? 'text-red-700 font-semibold' : 'text-slate-700'}>
+                                            {formatBalanceLabel(c.balance)}
+                                          </span>
+                                        </td>
+                                        {hasPerm('collect_bill') && (
+                                          <td className="py-3 px-4 text-right">
+                                            <div className="inline-flex items-center gap-1.5">
+                                              <button
+                                                type="button"
+                                                onClick={() => setReminderTarget(c)}
+                                                title="SMS বা হোয়াটসঅ্যাপে বিল রিমাইন্ডার পাঠান"
+                                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md cursor-pointer whitespace-nowrap transition-colors"
+                                              >
+                                                <MessageCircle className="w-3.5 h-3.5" />
+                                                <span>রিমাইন্ডার</span>
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => setCollectTarget(c)}
+                                                className="px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer whitespace-nowrap transition-colors"
+                                              >
+                                                বিল আদায়
+                                              </button>
+                                            </div>
+                                          </td>
+                                        )}
+                                      </tr>
+                                    );
+                                  })
+                                )}
+                              </tbody>
+                            </table>
+                          </div>
                         </div>
-                      </div>
-                    )}
-                  </section>
-                )}
-              </>
+                      )}
+
+                      {hasPerm('view_payments') && (
+                        <div
+                          className={`${
+                            hasPerm('view_customers') ? 'xl:col-span-5' : 'xl:col-span-12'
+                          } bg-white border border-slate-200 rounded-xl overflow-hidden app-card`}
+                        >
+                          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+                            <div>
+                              <h2 className="text-sm font-bold text-slate-900">সাম্প্রতিক বিল আদায়</h2>
+                              <p className="text-xs text-slate-500 mt-0.5">সর্বশেষ ৮টি পেমেন্ট রেকর্ড</p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('payments')}
+                              className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer whitespace-nowrap"
+                            >
+                              সকল লেনদেন
+                            </button>
+                          </div>
+
+                          <div className="divide-y divide-slate-200">
+                            {!dashboard?.recentPayments?.length ? (
+                              <div className="py-8 text-center text-xs text-slate-500">
+                                এখনো কোনো পেমেন্ট রেকর্ড নেই।
+                              </div>
+                            ) : (
+                              dashboard.recentPayments.map((p) => {
+                                const matchedCustomer = allCustomers.find((c) => c.id === p.customer_id);
+                                return (
+                                  <div
+                                    key={p.id}
+                                    className="px-4 sm:px-5 py-3 flex items-center justify-between gap-3 hover:bg-slate-50/90 transition-colors"
+                                  >
+                                    <button
+                                      type="button"
+                                      disabled={!matchedCustomer}
+                                      onClick={() => matchedCustomer && setProfileTarget(matchedCustomer)}
+                                      className={`flex items-center gap-2.5 min-w-0 text-left ${
+                                        matchedCustomer ? 'cursor-pointer group' : 'cursor-default'
+                                      }`}
+                                    >
+                                      <CustomerAvatar name={p.full_name} size="sm" />
+                                      <div className="min-w-0">
+                                        <div className="text-sm font-semibold text-slate-900 group-hover:text-blue-700 truncate transition-colors">
+                                          {p.full_name}
+                                        </div>
+                                        <div className="text-xs text-slate-500 font-mono truncate">
+                                          {p.pppoe_username} · {formatMethodBn(p.method)} · {p.paid_at.slice(0, 10)}
+                                        </div>
+                                      </div>
+                                    </button>
+                                    <div className="text-right shrink-0">
+                                      <div className="text-sm font-bold font-mono tabular-nums text-emerald-700">
+                                        +{formatTaka(p.amount)}
+                                      </div>
+                                      <div className="text-[11px] font-mono text-slate-500">
+                                        মেয়াদ: {p.new_expiry}
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              })
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </section>
+                  )}
+                </div>
+              )
             )}
 
             {/* CUSTOMERS MANAGEMENT VIEW */}
@@ -1269,9 +1616,9 @@ export default function App() {
                     { id: 'due', label: 'বকেয়া', count: customerCounts.due, color: 'text-red-700' },
                     {
                       id: 'expiring_today',
-                      label: 'আজ মেয়াদ শেষ',
+                      label: 'মেয়াদ শেষ / আগামীকাল',
                       count: customerCounts.expiring_today,
-                      color: 'text-amber-700',
+                      color: 'text-orange-700',
                     },
                   ].map((stat, idx) => (
                     <button
@@ -1380,6 +1727,7 @@ export default function App() {
                         <option value="all">সব মেয়াদ</option>
                         <option value="expired">মেয়াদোত্তীর্ণ</option>
                         <option value="expiring_today">আজ মেয়াদ শেষ</option>
+                        <option value="expiring_tomorrow">আগামীকাল মেয়াদ শেষ</option>
                         <option value="expiring_3d">৩ দিনের মধ্যে শেষ</option>
                         <option value="expiring_7d">৭ দিনের মধ্যে শেষ</option>
                         <option value="valid">মেয়াদ সচল</option>
@@ -1425,7 +1773,16 @@ export default function App() {
                         { id: 'active', label: 'চালু', count: customerCounts.active },
                         { id: 'disabled', label: 'বন্ধ', count: customerCounts.disabled },
                         { id: 'due', label: 'বকেয়া', count: customerCounts.due },
-                        { id: 'expiring_today', label: 'আজ মেয়াদ শেষ', count: customerCounts.expiring_today },
+                        {
+                          id: 'expiring_today',
+                          label: 'মেয়াদ শেষ / আগামীকাল',
+                          count: customerCounts.expiring_today,
+                        },
+                        {
+                          id: 'due_recharge',
+                          label: 'DUE রিচার্জ',
+                          count: customerCounts.due_recharge,
+                        },
                       ].map((tab) => (
                         <button
                           key={tab.id}
@@ -1751,11 +2108,7 @@ export default function App() {
                       </thead>
                       <tbody className="divide-y divide-slate-200">
                         {loadingData && customers.length === 0 ? (
-                          <tr>
-                            <td colSpan={canSelectCustomers ? 9 : 8} className="py-10 text-center text-slate-500">
-                              গ্রাহক তালিকা লোড হচ্ছে...
-                            </td>
-                          </tr>
+                          <CustomerTableSkeletonRows colCount={canSelectCustomers ? 9 : 8} />
                         ) : customers.length === 0 ? (
                           <tr>
                             <td colSpan={canSelectCustomers ? 9 : 8} className="py-10 text-center text-slate-500 space-y-3">
@@ -1782,6 +2135,7 @@ export default function App() {
                           customers.map((c) => {
                             const isExpired = c.expiry_date < today;
                             const isExpiringToday = c.expiry_date === today;
+                            const isExpiringTomorrow = c.expiry_date === tomorrow;
                             const draft = quickDrafts[c.id];
                             const rowDirty = isRowDirty(c);
 
@@ -2061,9 +2415,40 @@ export default function App() {
                                   <div className="font-semibold text-slate-900">{c.customer_code}</div>
                                   <div className="text-blue-700">{c.pppoe_username}</div>
                                 </td>
-                                <td className="py-2.5 px-4">
-                                  <div className="font-medium text-slate-900">{c.full_name}</div>
-                                  <div className="text-xs font-mono text-slate-500 tabular-nums">{c.mobile}</div>
+                                <td className="py-3 px-4">
+                                  <button
+                                    type="button"
+                                    onClick={() => setProfileTarget(c)}
+                                    className="flex items-center gap-2.5 text-left cursor-pointer group"
+                                  >
+                                    <CustomerAvatar name={c.full_name} size="sm" />
+                                    <div>
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="font-semibold text-slate-900 group-hover:text-blue-700 transition-colors">
+                                          {c.full_name}
+                                        </span>
+                                        {c.due_recharge_active && (
+                                          <span
+                                            title={
+                                              [
+                                                c.due_recharge_until
+                                                  ? `মেয়াদ: ${c.due_recharge_until}`
+                                                  : '',
+                                                c.due_recharge_note || '',
+                                                c.due_recharge_by ? `দিয়েছেন: ${c.due_recharge_by}` : '',
+                                              ]
+                                                .filter(Boolean)
+                                                .join(' · ') || 'DUE রিচার্জ চালু'
+                                            }
+                                            className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-violet-50 text-violet-800 border border-violet-200 whitespace-nowrap"
+                                          >
+                                            DUE রিচার্জ
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="text-xs font-mono text-slate-500 tabular-nums">{c.mobile}</div>
+                                    </div>
+                                  </button>
                                 </td>
                                 <td className="py-2.5 px-4 text-xs text-slate-700">
                                   <div>
@@ -2078,18 +2463,35 @@ export default function App() {
                                     {formatTaka(c.monthly_bill)} / মাস
                                   </div>
                                 </td>
-                                <td className="py-2.5 px-4 font-mono text-xs tabular-nums">
-                                  <span
-                                    className={
-                                      isExpired
-                                        ? 'text-red-700 font-semibold'
-                                        : isExpiringToday
-                                        ? 'text-amber-700 font-semibold'
-                                        : 'text-slate-700'
-                                    }
-                                  >
-                                    {c.expiry_date}
-                                  </span>
+                                <td className="py-2.5 px-4 text-xs">
+                                  <div className="flex flex-col items-start gap-1">
+                                    <span
+                                      className={`font-mono tabular-nums ${
+                                        isExpired
+                                          ? 'text-red-700 font-semibold'
+                                          : isExpiringToday
+                                          ? 'text-orange-700 font-semibold'
+                                          : isExpiringTomorrow
+                                          ? 'text-sky-700 font-semibold'
+                                          : 'text-slate-700'
+                                      }`}
+                                    >
+                                      {c.expiry_date}
+                                    </span>
+                                    {isExpired ? (
+                                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-red-50 text-red-700 border border-red-200 whitespace-nowrap">
+                                        মেয়াদোত্তীর্ণ
+                                      </span>
+                                    ) : isExpiringToday ? (
+                                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-orange-50 text-orange-800 border border-orange-200 whitespace-nowrap">
+                                        আজ শেষ
+                                      </span>
+                                    ) : isExpiringTomorrow ? (
+                                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-sky-50 text-sky-800 border border-sky-200 whitespace-nowrap">
+                                        আগামীকাল শেষ
+                                      </span>
+                                    ) : null}
+                                  </div>
                                 </td>
                                 <td className="py-2.5 px-4 text-right font-mono text-xs tabular-nums">
                                   <span
@@ -2149,6 +2551,18 @@ export default function App() {
                                       </>
                                     )}
 
+                                    {canManageWorkspace && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setDueRechargeTarget(c)}
+                                        title="বকেয়া রেখে লাইন চালু করুন (শুধু ISP অ্যাডমিন)"
+                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-violet-800 bg-violet-50 border border-violet-200 hover:bg-violet-100 rounded-md cursor-pointer whitespace-nowrap"
+                                      >
+                                        <Clock className="w-3.5 h-3.5" />
+                                        <span>DUE রিচার্জ</span>
+                                      </button>
+                                    )}
+
                                     {hasPerm('edit_customer') && (
                                       <button
                                         type="button"
@@ -2201,12 +2615,13 @@ export default function App() {
             {resolvedActiveTab === 'payments' && hasPerm('view_payments') && (
               <section className="space-y-4">
                 <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
-                  <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                  <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
                     {[
                       { id: 'all', label: 'সকল মাধ্যম' },
                       { id: 'Cash', label: 'ক্যাশ' },
                       { id: 'bKash', label: 'বিকাশ' },
                       { id: 'Nagad', label: 'নগদ' },
+                      { id: 'Pay Bill', label: 'পে বিল' },
                     ].map((m) => (
                       <button
                         key={m.id}
@@ -2242,7 +2657,9 @@ export default function App() {
                           <th className="py-3 px-4 font-semibold">নতুন মেয়াদ</th>
                           <th className="py-3 px-4 font-semibold">আদায়কারী</th>
                           <th className="py-3 px-4 font-semibold text-right">পরিমাণ (৳)</th>
-                          <th className="py-3 px-4 font-semibold text-right">রিসিট</th>
+                          <th className="py-3 px-4 font-semibold text-right">
+                            {canManageWorkspace ? 'অ্যাকশন' : 'রিসিট'}
+                          </th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200">
@@ -2282,21 +2699,45 @@ export default function App() {
                                 )}
                               </td>
                               <td className="py-2.5 px-4 text-right">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const matchedCustomer = allCustomers.find((c) => c.id === p.customer_id);
-                                    if (matchedCustomer) {
-                                      setMemoTarget({ customer: matchedCustomer, initialPaymentId: p.id });
-                                    } else {
-                                      notify('গ্রাহকের তথ্য খুঁজে পাওয়া যায়নি।', true);
-                                    }
-                                  }}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-300 hover:bg-slate-100 rounded-md cursor-pointer whitespace-nowrap"
-                                >
-                                  <Receipt className="w-3.5 h-3.5" />
-                                  <span>রিসিট</span>
-                                </button>
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const matchedCustomer = allCustomers.find((c) => c.id === p.customer_id);
+                                      if (matchedCustomer) {
+                                        setMemoTarget({ customer: matchedCustomer, initialPaymentId: p.id });
+                                      } else {
+                                        notify('গ্রাহকের তথ্য খুঁজে পাওয়া যায়নি।', true);
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-300 hover:bg-slate-100 rounded-md cursor-pointer whitespace-nowrap"
+                                  >
+                                    <Receipt className="w-3.5 h-3.5" />
+                                    <span>রিসিট</span>
+                                  </button>
+                                  {canManageWorkspace && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        title="পেমেন্ট এডিট করুন"
+                                        aria-label="পেমেন্ট এডিট করুন"
+                                        onClick={() => setEditPaymentTarget(p)}
+                                        className="inline-flex items-center justify-center p-1.5 text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-md cursor-pointer"
+                                      >
+                                        <Edit3 className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        title="পেমেন্ট ডিলেট করুন (নিশ্চিতকরণ সহ)"
+                                        aria-label="পেমেন্ট ডিলেট করুন"
+                                        onClick={() => setDeletePaymentTarget(p)}
+                                        className="inline-flex items-center justify-center p-1.5 text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-md cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
                               </td>
                             </tr>
                           ))
@@ -2511,8 +2952,8 @@ export default function App() {
 
         {/* Super Admin Bulk Delete Customers Confirmation Modal */}
         {bulkDeleteModalOpen && isSuperAdmin && (
-          <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 no-print">
-            <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4">
+          <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 no-print app-fade-in">
+            <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4 app-modal-panel">
               <div className="flex items-start gap-3">
                 <div className="w-10 h-10 rounded-lg bg-red-50 border border-red-200 flex items-center justify-center text-red-700 shrink-0">
                   <Trash2 className="w-5 h-5" />
@@ -2572,6 +3013,106 @@ export default function App() {
               </div>
             </div>
           </div>
+        )}
+        {/* ISP Admin DUE Recharge Modal */}
+        {dueRechargeTarget && canManageWorkspace && (
+          <DueRechargeModal
+            workspaceId={user.workspaceId}
+            currentUser={user}
+            customer={dueRechargeTarget}
+            today={today}
+            onClose={() => setDueRechargeTarget(null)}
+            onCompleted={async (msg) => {
+              setDueRechargeTarget(null);
+              notify(msg);
+              await loadWorkspaceData();
+            }}
+          />
+        )}
+
+        {/* ISP Admin Edit Payment Modal */}
+        {editPaymentTarget && canManageWorkspace && (
+          <EditPaymentModal
+            workspaceId={user.workspaceId}
+            currentUser={user}
+            payment={editPaymentTarget}
+            customer={allCustomers.find((c) => c.id === editPaymentTarget.customer_id) || null}
+            onClose={() => setEditPaymentTarget(null)}
+            onUpdated={async (msg) => {
+              setEditPaymentTarget(null);
+              notify(msg);
+              await loadWorkspaceData();
+            }}
+          />
+        )}
+
+        {/* ISP Admin Safe Delete Payment Confirmation Modal */}
+        {deletePaymentTarget && canManageWorkspace && (
+          <DeletePaymentModal
+            workspaceId={user.workspaceId}
+            currentUser={user}
+            payment={deletePaymentTarget}
+            customer={allCustomers.find((c) => c.id === deletePaymentTarget.customer_id) || null}
+            onClose={() => setDeletePaymentTarget(null)}
+            onDeleted={async (msg) => {
+              setDeletePaymentTarget(null);
+              notify(msg);
+              await loadWorkspaceData();
+            }}
+          />
+        )}
+        {/* Mobile Fixed Bottom Navigation Bar */}
+        <MobileBottomNav
+          activeTab={resolvedActiveTab}
+          showDashboard={canShowDashboard}
+          showCustomers={hasPerm('view_customers')}
+          showPayments={hasPerm('view_payments')}
+          showReport={canManageWorkspace || hasPerm('view_reports') || hasPerm('view_payments')}
+          reportTabId={
+            canManageWorkspace || hasPerm('view_payments') ? 'collection_report' : 'reports'
+          }
+          onSelect={(tab) => {
+            if (tab === 'payments') {
+              setPaymentMethodFilter('all');
+            }
+            setActiveTab(tab);
+          }}
+        />
+
+        {/* Customer Profile Details Slide-over Drawer */}
+        {profileTarget && (
+          <CustomerProfileDrawer
+            customer={allCustomers.find((c) => c.id === profileTarget.id) || profileTarget}
+            allPayments={allPayments}
+            today={today}
+            tomorrow={tomorrow}
+            canCollectBill={hasPerm('collect_bill')}
+            canPrintMemo={canPrintMemos}
+            canEditCustomer={hasPerm('edit_customer')}
+            canDueRecharge={canManageWorkspace}
+            onClose={() => setProfileTarget(null)}
+            onCollectBill={(cust) => {
+              setProfileTarget(null);
+              setCollectTarget(cust);
+            }}
+            onOpenReminder={(cust) => {
+              setProfileTarget(null);
+              setReminderTarget(cust);
+            }}
+            onOpenMemo={(cust, paymentId) => {
+              setProfileTarget(null);
+              setMemoTarget({ customer: cust, initialPaymentId: paymentId });
+            }}
+            onEditCustomer={(cust) => {
+              setProfileTarget(null);
+              setEditingCustomer(cust);
+              setCustomerModalOpen(true);
+            }}
+            onOpenDueRecharge={(cust) => {
+              setProfileTarget(null);
+              setDueRechargeTarget(cust);
+            }}
+          />
         )}
       </div>
 

@@ -407,6 +407,25 @@
           "type": "string",
           "maxLength": 7
         },
+        "dueRechargeActive": {
+          "type": "boolean"
+        },
+        "dueRechargeUntil": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "dueRechargeNote": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "dueRechargeBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "dueRechargeAt": {
+          "type": "string",
+          "maxLength": 25
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -475,7 +494,7 @@
         },
         "method": {
           "type": "string",
-          "enum": ["Cash", "bKash", "Nagad"]
+          "enum": ["Cash", "bKash", "Nagad", "Pay Bill"]
         },
         "previousBalance": {
           "type": "number"
@@ -714,6 +733,9 @@
           "enum": [
             "bill_collect",
             "bill_generate",
+            "due_recharge",
+            "payment_update",
+            "payment_delete",
             "customer_create",
             "customer_update",
             "customer_delete",

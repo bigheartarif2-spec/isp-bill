@@ -11,6 +11,9 @@ interface ActivityLogViewProps {
 const ACTION_LABELS: Record<ActivityLogAction, string> = {
   bill_collect: 'বিল আদায়',
   bill_generate: 'মাসিক বিল জেনারেট',
+  due_recharge: 'DUE রিচার্জ',
+  payment_update: 'পেমেন্ট এডিট',
+  payment_delete: 'পেমেন্ট মোছা',
   customer_create: 'নতুন গ্রাহক',
   customer_update: 'গ্রাহক আপডেট',
   customer_delete: 'গ্রাহক মোছা',

@@ -70,6 +70,11 @@ export interface Customer {
   last_mikrotik_error: string;
   notes: string;
   last_billed_month?: string;
+  due_recharge_active?: boolean;
+  due_recharge_until?: string;
+  due_recharge_note?: string;
+  due_recharge_by?: string;
+  due_recharge_at?: string;
   created_at: string;
   updated_at: string;
 }
@@ -80,7 +85,10 @@ export interface CustomerCounts {
   disabled: number;
   due: number;
   expiring_today: number;
+  due_recharge: number;
 }
+
+export type PaymentMethod = 'Cash' | 'bKash' | 'Nagad' | 'Pay Bill';
 
 export interface Payment {
   id: string;
@@ -93,7 +101,7 @@ export interface Payment {
   is_partial?: boolean;
   area?: string;
   pop?: string;
-  method: 'Cash' | 'bKash' | 'Nagad';
+  method: PaymentMethod;
   previous_balance: number;
   new_balance: number;
   previous_expiry: string;
@@ -164,6 +172,9 @@ export interface InventoryItem {
 export type ActivityLogAction =
   | 'bill_collect'
   | 'bill_generate'
+  | 'due_recharge'
+  | 'payment_update'
+  | 'payment_delete'
   | 'customer_create'
   | 'customer_update'
   | 'customer_delete'

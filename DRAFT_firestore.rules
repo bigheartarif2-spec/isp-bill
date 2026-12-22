@@ -324,7 +324,7 @@ service cloud.firestore {
         && data.pppoeUsername is string && data.pppoeUsername.size() <= 80
         && data.fullName is string && data.fullName.size() <= 120
         && data.amount is number && data.amount > 0
-        && data.method in ['Cash', 'bKash', 'Nagad']
+        && data.method in ['Cash', 'bKash', 'Nagad', 'Pay Bill']
         && data.previousBalance is number
         && data.newBalance is number
         && isValidDateYmd(data.previousExpiry)
@@ -705,6 +705,30 @@ service cloud.firestore {
           && incoming().createdAt == request.time
           && exists(/databases/$(database)/documents/workspaces/$(workspaceId)/customers/$(incoming().customerId))
           && hasWorkspacePerm(workspaceId, 'collect_bill');
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(paymentId)
+          && isValidPayment(incoming())
+          && incoming().customerId == existing().customerId
+          && incoming().customerCode == existing().customerCode
+          && incoming().pppoeUsername == existing().pppoeUsername
+          && incoming().fullName == existing().fullName
+          && incoming().previousBalance == existing().previousBalance
+          && incoming().previousExpiry == existing().previousExpiry
+          && incoming().collectedBy == existing().collectedBy
+          && incoming().collectedByUid == existing().collectedByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'amount',
+            'discount',
+            'isPartial',
+            'method',
+            'newBalance',
+            'newExpiry',
+            'note',
+            'paidAt'
+          ])
+          && (isSuperAdmin() || (isWorkspaceApproved(workspaceId) && isWorkspaceOwner(workspaceId)));
         allow delete: if isVerifiedUser()
           && isValidId(workspaceId)
           && isValidId(paymentId)

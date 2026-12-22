@@ -19,6 +19,10 @@
   --theme-sidebar-active-icon: #1d4ed8;
   --theme-sidebar-logout-bg: #f1f5f9;
   --theme-sidebar-logout-hover: #e2e8f0;
+  --theme-sidebar-search-bg: #f8fafc;
+  --theme-sidebar-search-border: #cbd5e1;
+  --theme-sidebar-search-kbd-bg: #e2e8f0;
+  --theme-sidebar-accent-bar: #1d4ed8;
   --theme-hero-bg: #0f172a;
   --theme-hero-glow: rgba(37, 99, 235, 0.32);
   --theme-hero-accent: #60a5fa;
@@ -53,6 +57,7 @@
     --theme-sidebar-active-bg: #ecfdf5;
     --theme-sidebar-active-text: #065f46;
     --theme-sidebar-active-icon: #047857;
+    --theme-sidebar-accent-bar: #059669;
     --theme-hero-bg: #052e23;
     --theme-hero-glow: rgba(16, 185, 129, 0.3);
     --theme-hero-accent: #34d399;
@@ -79,6 +84,10 @@
     --theme-sidebar-active-icon: #a5b4fc;
     --theme-sidebar-logout-bg: rgba(255, 255, 255, 0.1);
     --theme-sidebar-logout-hover: rgba(255, 255, 255, 0.18);
+    --theme-sidebar-search-bg: rgba(255, 255, 255, 0.1);
+    --theme-sidebar-search-border: rgba(255, 255, 255, 0.2);
+    --theme-sidebar-search-kbd-bg: rgba(255, 255, 255, 0.14);
+    --theme-sidebar-accent-bar: #ffffff;
     --theme-hero-bg: #1e1b4b;
     --theme-hero-glow: rgba(99, 102, 241, 0.36);
     --theme-hero-accent: #818cf8;
@@ -105,6 +114,10 @@
     --theme-sidebar-active-icon: #5eead4;
     --theme-sidebar-logout-bg: rgba(255, 255, 255, 0.1);
     --theme-sidebar-logout-hover: rgba(255, 255, 255, 0.18);
+    --theme-sidebar-search-bg: rgba(255, 255, 255, 0.1);
+    --theme-sidebar-search-border: rgba(255, 255, 255, 0.2);
+    --theme-sidebar-search-kbd-bg: rgba(255, 255, 255, 0.14);
+    --theme-sidebar-accent-bar: #ffffff;
     --theme-hero-bg: #0f3d3a;
     --theme-hero-glow: rgba(20, 184, 166, 0.34);
     --theme-hero-accent: #2dd4bf;
@@ -131,6 +144,10 @@
     --theme-sidebar-active-icon: #fde68a;
     --theme-sidebar-logout-bg: #27272a;
     --theme-sidebar-logout-hover: #3f3f46;
+    --theme-sidebar-search-bg: rgba(255, 255, 255, 0.08);
+    --theme-sidebar-search-border: rgba(255, 255, 255, 0.18);
+    --theme-sidebar-search-kbd-bg: rgba(255, 255, 255, 0.12);
+    --theme-sidebar-accent-bar: #fde68a;
     --theme-hero-bg: #18181b;
     --theme-hero-glow: rgba(217, 119, 6, 0.34);
     --theme-hero-accent: #fbbf24;
@@ -157,6 +174,10 @@
     --theme-sidebar-active-icon: #60a5fa;
     --theme-sidebar-logout-bg: #1e293b;
     --theme-sidebar-logout-hover: #334155;
+    --theme-sidebar-search-bg: rgba(255, 255, 255, 0.07);
+    --theme-sidebar-search-border: rgba(255, 255, 255, 0.16);
+    --theme-sidebar-search-kbd-bg: rgba(255, 255, 255, 0.1);
+    --theme-sidebar-accent-bar: #60a5fa;
     --theme-hero-bg: #020617;
     --theme-hero-glow: rgba(59, 130, 246, 0.36);
     --theme-hero-accent: #60a5fa;
@@ -193,12 +214,46 @@
   }
 
   .app-sidebar-nav-active {
+    position: relative;
     background-color: var(--theme-sidebar-active-bg);
     color: var(--theme-sidebar-active-text);
   }
 
+  .app-sidebar-nav-active::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 22%;
+    bottom: 22%;
+    width: 3px;
+    border-radius: 0 9999px 9999px 0;
+    background-color: var(--theme-sidebar-accent-bar);
+  }
+
   .app-sidebar-nav-active-icon {
     color: var(--theme-sidebar-active-icon);
+  }
+
+  .app-sidebar-search {
+    background-color: var(--theme-sidebar-search-bg);
+    border-color: var(--theme-sidebar-search-border);
+    color: var(--theme-sidebar-title);
+  }
+
+  .app-sidebar-search::placeholder {
+    color: var(--theme-sidebar-muted);
+    opacity: 0.9;
+  }
+
+  .app-sidebar-search:focus {
+    outline: none;
+    border-color: var(--theme-sidebar-accent-bar);
+  }
+
+  .app-sidebar-search-kbd {
+    background-color: var(--theme-sidebar-search-kbd-bg);
+    border-color: var(--theme-sidebar-search-border);
+    color: var(--theme-sidebar-muted);
   }
 
   .app-sidebar-logout {
@@ -275,6 +330,85 @@
   :root[data-theme='midnight-dark'] .print-only-container {
     background-color: #ffffff;
     color: #0f172a;
+  }
+
+  .app-card {
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    transition: box-shadow 0.2s ease, border-color 0.2s ease, transform 0.18s ease;
+  }
+
+  .app-card:hover {
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06);
+  }
+
+  @keyframes appFadeIn {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes appSlideInRight {
+    from {
+      transform: translateX(100%);
+    }
+    to {
+      transform: translateX(0);
+    }
+  }
+
+  @keyframes appScaleIn {
+    from {
+      opacity: 0;
+      transform: translateY(6px) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  @keyframes appShimmer {
+    0% {
+      background-position: -200% 0;
+    }
+    100% {
+      background-position: 200% 0;
+    }
+  }
+
+  .app-fade-in {
+    animation: appFadeIn 0.2s ease-out both;
+  }
+
+  .app-drawer-panel {
+    animation: appSlideInRight 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .app-modal-panel {
+    animation: appScaleIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .app-skeleton {
+    background: linear-gradient(90deg, #e2e8f0 25%, #f1f5f9 50%, #e2e8f0 75%);
+    background-size: 200% 100%;
+    animation: appShimmer 1.4s ease-in-out infinite;
+  }
+
+  :root[data-theme='midnight-dark'] .app-skeleton {
+    background: linear-gradient(90deg, #1e293b 25%, #263244 50%, #1e293b 75%);
+    background-size: 200% 100%;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .app-fade-in,
+    .app-drawer-panel,
+    .app-modal-panel,
+    .app-skeleton {
+      animation: none !important;
+    }
   }
 }
 
